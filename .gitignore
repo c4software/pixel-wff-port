@@ -1,0 +1,8 @@
+# Contenu de Google : jamais dans le dépôt
+build/
+*.apk
+*.apks
+*.apkm
+*.ttf
+*.otf
+__pycache__/
