@@ -9,10 +9,11 @@ The resulting APKs contain Google resources: personal use only, do not publish t
 """
 import argparse, math, os, re, shutil, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 from apk import Apk, choose, find, fixed_colors, palettes, tube_colors
-from complications import Complication
+from complications import Complication, arc_span
 from fonts import prepare
 from pele import View, inside
 from png import mask_to_alpha
@@ -105,7 +106,6 @@ class Port:
                     v = slug(apk.deref(o[1]['id'])[1])
                     opts.append((v, v, apk.deref(o[1]['displayName'])[0], [int(apk.deref(s[1]['complicationSlotId'])[1]) for s in o[2] if s[1].get('enabled') == 'true']))
                 self.axes[name] = ('list', title, opts, opts[int(a.get('defaultOptionIndex', 0))][0])
-        self.h24s = (True, False)
         self.h24 = True
         self.views, self.token = {}, {}
         self.tubes = tube_colors(src, face) if face == 'tubes' else None
@@ -123,7 +123,7 @@ class Port:
 
     def path(self, d, rule, box): return self.svg(f'<path d={quoteattr(d)} fill="#fff" fill-rule={quoteattr(rule)}/>', box)
 
-    def pills(self, r, n, c):
+    def pills(self, n):
         """Weave pattern. Google recolours each dash in a native widget, by its distance to a point that follows the
         wrist; here, a radial gradient cut out by the pattern, whose centre also follows the tilt."""
         S, body = self.size, ''
@@ -164,21 +164,21 @@ class Port:
         if key not in self.views:
             v = self.views[key] = View(self.assets, self.face, env)
             if self.tubes:  # colours that the Java code applies afterwards to the hands and halos
-                paint = dict(zip(('hour-hand', 'minute-hand', 'hour-hand-aod', 'minute-hand-aod', 'hand-inner', '1', '2'), [c for i, c in enumerate(self.tubes[variant][1]) if i < 7]))
+                paint = dict(zip(('hour-hand', 'minute-hand', 'hour-hand-aod', 'minute-hand-aod', 'hand-inner', '1', '2'), self.tubes[variant][1]))
                 for n in v.root.walk():
                     name = (n.id or '').replace('hour-hand-inner', 'hand-inner').replace('minute-hand-inner', 'hand-inner').replace('hand-inner-aod', 'hand-inner')
                     name = re.sub(r'^auxiliary-image-(\d)(-aod)?$', r'\1', name) if n.tag == 'image' else name
                     if name in paint: n.attrs['fill'] = n.style['fill'] = paint[name]
         return self.views[key]
 
-    def merged(self, draw, canvas, h24s=None):
+    def merged(self, draw, canvas, h24s=(True, False)):
         """draw(combo, h24, variant, ambient) -> [elements] or None; returns the tree merged over all settings."""
         def level(axes, combo):
             if axes:
                 name = axes[0]
                 return join(slug(name), {o[0]: level(axes[1:], combo + ((name, o[1]),)) for o in self.axes[name][2]})
             by = {}
-            for h in h24s or self.h24s:
+            for h in h24s:
                 self.h24 = h
                 states = [[draw(combo, h, v, amb) for v in self.variants] for amb in (False, True)]
                 if states[0][0] is None: return None
@@ -211,7 +211,8 @@ class Port:
             c, _, alpha = c.partition('@')
             c = argb(cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c), int(alpha or 255))
             # The watch updates a colour duplicated in the palette only once: make them differ by one unit.
-            while c in out: c = c[:-2] + f'{(int(c[-2:], 16) + (1 if int(c[-2:], 16) < 255 else -1 - len(out))) & 255:02X}'
+            while c in out:
+                blue = int(c[-2:], 16); c = c[:-2] + f'{(blue + (1 if blue < 255 else -1 - len(out))) & 255:02X}'
             out.append(c)
         return ' '.join(out)
 
@@ -274,14 +275,12 @@ class Port:
                 if not (p := pick(combo, h24, v, amb)): return None
                 r = Complication(self, canvas); c = p[2]
                 shift = lambda s: (s[0], s[1] - x, s[2] - y, s[3]) if s[0] == 'rot' else s
-                from dataclasses import replace
                 return r.faces(p[1], replace(c, m=(c.m[0], c.m[1] - x, c.m[2] - y), dyn=tuple(map(shift, c.dyn))), kind, t, self.view(combo, h24, v))
             body = self.finish(self.merged(draw, canvas, (True,)), canvas)
             if body: faces.append(E('Complication', {'type': t}, group(canvas, *body)))
         if kind == 'ComplicationArc':
             # The watch clips the content to this shape, whose width/height is the OUTER edge.
-            s = n.style; rx, ry, d, _ = rects[0]; sweep = float(s['Complication.sweep-angle'])
-            start = float(s.get('angle', 0)) + (float(s['Complication.center-angle']) - sweep / 2 if 'Complication.center-angle' in s else float(s['Complication.start-angle']))
+            rx, ry, d, _ = rects[0]; start, sweep = arc_span(n.style)
             outer = min(S, d + 44)
             shape = E('BoundingArc', {'centerX': rx + d / 2, 'centerY': ry + d / 2, 'width': outer, 'height': outer, 'startAngle': start - 4, 'endAngle': start + sweep + 4, 'thickness': (outer - d) / 2 + 26})
         elif orbit:  # it turns with the hand: its shape is the ring it travels along
@@ -320,7 +319,7 @@ class Port:
         made = {k: v for k, v in made.items() if v}
         # Slots go directly into the scene; each one comes after the elements that precede it in the view.
         for e in sorted(made.values(), key=lambda e: e.key):
-            at = next((i for i, x in enumerate(scene) if x.tag != 'ComplicationSlot' and self.first(x, order) > e.key), len(scene))
+            at = next((i for i, x in enumerate(scene) if x.tag != 'ComplicationSlot' and order.get(id(x), (0, 0)) > e.key), len(scene))
             scene.insert(at, e)
         conf = []
         if self.options:
@@ -339,16 +338,12 @@ class Port:
                     # The watch ignores "positions" and spaces colours evenly: the 3rd one must fall off screen.
                     n = len(self.token) - 1; k.attrs |= {'positions': ' '.join(f'{i / n:.4g}' for i in range(n + 1)), 'radius': S * .55 * n}
                 k._xml = None
-            e._xml = None
         out = E('WatchFace', {'width': S, 'height': S, 'clipShape': 'CIRCLE'},
                 E('Metadata', {'key': 'CLOCK_TYPE', 'value': 'ANALOG' if any(k in ' '.join(map(str, scene)) for k in ('AnalogClock', 'HOUR_0_11_MINUTE')) else 'DIGITAL'}),
                 E('Metadata', {'key': 'PREVIEW_TIME', 'value': '10:09:36'}), E('UserConfigurations', None, *conf) if conf else '',
                 E('Scene', {'backgroundColor': '#FF000000'}, *scene))
         if full: self.axes[LAYOUT] = full
         return '<?xml version="1.0" encoding="utf-8"?>\n' + str(out)
-
-    @staticmethod
-    def first(e, order): return order.get(id(e), (0, 0))
 
     def build(self, out, package, label, xml):
         shutil.rmtree(out, ignore_errors=True)

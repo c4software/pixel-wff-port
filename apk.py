@@ -37,8 +37,7 @@ class Apk:
     def xml(self, name):
         """[(tag, attrs, children)] tree of a compiled XML file."""
         path = name if name == 'AndroidManifest.xml' else self.file(name)
-        out = subprocess.run([self.aapt2, 'dump', 'xmltree', '--file', path, self.path],
-                             check=True, capture_output=True, text=True).stdout
+        out = self._aapt('dump', 'xmltree', '--file', path)
         root = ('#root', {}, []); stack = [(-1, root)]
         for line in out.splitlines():
             if m := re.match(r'(\s*)E: (\S+)', line):
@@ -50,7 +49,6 @@ class Apk:
             elif m := re.match(r'\s*A: (?:\S*:)?(\w+)(?:\(0x[0-9a-f]+\))?=(.*)', line):
                 stack[-1][1][1][m[1]] = re.sub(r' \(Raw:.*', '', m[2]).strip('"')
         return root
-
 
     def label(self, schema):
         """Face name: label of the service whose metadata points to this schema."""

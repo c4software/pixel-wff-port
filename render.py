@@ -1,6 +1,7 @@
 """Renders a Pele tree as WFF elements, for one given combination of settings."""
 import math, re, struct
 from dataclasses import dataclass, replace
+from fonts import font_metrics
 from pele import INHERITED, inside, length
 from tree import E, group
 
@@ -43,19 +44,6 @@ class Ctx:
     alpha: float = 1
     after: tuple = (0, 0)      # end of the previous element, for "$"
     dyn: tuple = ()            # movements of the ancestors, to replay inside a complication
-
-
-def font_metrics(path, cache={}):
-    """(distance from line centre to baseline, cap height), in em."""
-    if path not in cache:
-        d = path.read_bytes(); cap = 0.71
-        for i in range(struct.unpack('>H', d[4:6])[0]):
-            tag, _, off, _ = struct.unpack('>4sIII', d[12 + 16 * i:28 + 16 * i])
-            if tag == b'hhea': asc, desc = struct.unpack('>hh', d[off + 4:off + 8])
-            if tag == b'head': upm = struct.unpack('>H', d[off + 18:off + 20])[0]
-            if tag == b'OS/2' and struct.unpack('>H', d[off:off + 2])[0] >= 2: cap = struct.unpack('>h', d[off + 88:off + 90])[0]
-        cache[path] = (asc + desc) / 2 / upm, (cap / upm if cap > 1 else cap)
-    return cache[path]
 
 
 def png_size(path): return struct.unpack('>II', path.read_bytes()[16:24])
@@ -112,7 +100,7 @@ class Renderer:
         kids = [k(cx - w / 2 - X, cy - h / 2 - Y) if callable(k) else k for k in kids]
         return [E(tag, {'x': X, 'y': Y, 'width': W, 'height': H, 'alpha': None if a == 255 else a, **rot, **attrs}, *kids, key=(n.ord, sub))]
 
-    def move(self, c, key, kids, step):
+    def move(self, key, kids, step):
         """Animated group: ('rot', x, y, expression) or ('move', ex, ey), in absolute coordinates."""
         if not kids: return []
         if step[0] == 'rot':
@@ -137,7 +125,7 @@ class Renderer:
         s = self.style(n, c.amb)
         if kind in ('ComplicationArc', 'ComplicationBulb', 'ComplicationLinear') and not self.comp:
             self.found[int(n.id.rsplit('-', 1)[1])] = (n, c); return []
-        if kind == 'Pills': return self.p.pills(self, n, c)
+        if kind == 'Pills': return self.p.pills(n)
         c = replace(c, alpha=c.alpha * self.alpha(n, c.amb))
         leaf = getattr(self, 'do_' + n.tag, None)
         if leaf and '#widget' not in n.attrs: return leaf(n, s, c)
@@ -160,7 +148,7 @@ class Renderer:
 
     def wrap(self, n, c, steps):
         out = self.kids(n, replace(c, dyn=c.dyn + tuple(steps)))
-        for i, s in enumerate(reversed(steps)): out = self.move(c, (n.ord, i), out, s)
+        for i, s in enumerate(reversed(steps)): out = self.move((n.ord, i), out, s)
         return out
 
     def kids(self, n, c):
@@ -327,16 +315,14 @@ class Renderer:
         return self.part('PartText', n, c, box, self.opacity(s, c), E('Text', {'align': align, 'maxLines': 1, 'isAutoSize': 'TRUE' if shrink else None}, self.font(s, text, size)), pad=None)
 
     def do_textArc(self, n, s, c):
+        """Text whose baseline follows a circle; TextCircular centres the line on its radius."""
         text = self.content(n, self.p.h24)
         if not text or 'r' not in s: return []
         size, r = float(s['font-size']), length(s['r'], c.w)
         x, y = c.x + length(s.get('x', 0), c.w), c.y + length(s.get('y', 0), c.h) + r
-        at = float(s.get('start-angle', 0)) + (0 if r > 0 else 180)
-        return self.arc_text(n, s, c, x, y, abs(r), at, r < 0, text, size, s.get('text-anchor', 'start'))
-
-    def arc_text(self, n, s, c, x, y, r, at, inward, text, size, anchor, sub=0):
-        """Text whose baseline follows a circle; TextCircular centres the line on its radius."""
-        r += (-1 if inward else 1) * self.metrics(s)[0] * size
+        inward, anchor = r < 0, s.get('text-anchor', 'start')
+        at = float(s.get('start-angle', 0)) + (180 if inward else 0)
+        r = abs(r) + (-1 if inward else 1) * self.metrics(s)[0] * size
         half = min(170, math.degrees(size * (.72 * text[2] + .8) / r) / 2)
         lo, hi = (at - half, at + half) if anchor == 'middle' else (at, at + 2 * half) if (anchor == 'start') != inward else (at - 2 * half, at)
         mid = math.radians((lo + hi) / 2)
@@ -346,4 +332,4 @@ class Renderer:
         align = {'middle': 'CENTER', 'end': 'END'}.get(anchor, 'START')
         return self.part('PartText', n, c, (bx - reach, by - reach, 2 * reach, 2 * reach), self.opacity(s, c),
                          lambda ox, oy: E('TextCircular', {'centerX': ox + reach + x - bx, 'centerY': oy + reach + y - by, 'width': 2 * r, 'height': 2 * r, 'startAngle': a, 'endAngle': b,
-                                                           'direction': 'COUNTER_CLOCKWISE' if inward else 'CLOCKWISE', 'align': align}, self.font(s, text, size)), sub=sub)
+                                                           'direction': 'COUNTER_CLOCKWISE' if inward else 'CLOCKWISE', 'align': align}, self.font(s, text, size)))
