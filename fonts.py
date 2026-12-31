@@ -1,7 +1,7 @@
-"""Polices : retire le drapeau « contours superposés », et fige les polices variables.
+"""Fonts: clears the "overlapping contours" flag and freezes variable fonts.
 
-Les polices de Google viennent d'une police variable et portent ce drapeau. Au-delà d'environ 110 px, Android
-dessine le glyphe comme un tracé et tente alors de fusionner ses contours : les chiffres sortent abîmés, ou pas du tout.
+Google's fonts come from a variable font and carry this flag. Above roughly 110 px, Android draws the
+glyph as a path and tries to merge its contours: digits come out damaged, or not at all.
 """
 import struct
 
@@ -9,7 +9,7 @@ VARIABLE = {'fvar', 'gvar', 'avar', 'HVAR', 'MVAR', 'VVAR', 'STAT', 'cvar'}
 
 
 def prepare(data, tight=0):
-    """tight : réduction de l'avance des glyphes, en em. Demandée par letterSpacing, elle ferait rogner chaque lettre."""
+    """tight: reduction of the glyph advance, in em. Done through letterSpacing, it would clip every letter."""
     d = bytearray(clear_overlap(freeze(data)))
     if tight:
         off = tables_of(d)
@@ -24,7 +24,7 @@ def tables_of(d):
 
 
 def freeze(data):
-    """Sans ses tables de variation, une police garde son dessin par défaut ; Android lui imposerait sa propre graisse."""
+    """Without its variation tables a font keeps its default design; otherwise Android forces its own weight on it."""
     n = struct.unpack('>H', data[4:6])[0]
     tables = [struct.unpack('>4sIII', data[12 + 16 * i:28 + 16 * i]) for i in range(n)]
     if not any(t[0] == b'fvar' for t in tables): return data
@@ -50,7 +50,7 @@ def clear_overlap(data):
         if n >= 0:
             p += 10 + 2 * n; p += 2 + struct.unpack('>H', d[p:p + 2])[0]
             if n: d[p] &= ~0x40
-        else:  # glyphe composé : drapeau 0x0400 du premier composant
+        else:  # composite glyph: flag 0x0400 of the first component
             d[p + 10] &= ~0x04
     words = bytes(d[glyf:glyf + size]) + b'\0' * (-size % 4)
     d[entry:entry + 4] = struct.pack('>I', sum(struct.unpack(f'>{len(words) // 4}I', words)) & 0xFFFFFFFF)

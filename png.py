@@ -1,4 +1,4 @@
-"""Images « masque » de Pele : PNG gris sans alpha, où la luminance vaut opacité."""
+"""Pele "mask" images: grey PNGs without alpha, where luminance means opacity."""
 import struct, zlib
 
 
@@ -7,7 +7,7 @@ def _chunk(kind, data):
 
 
 def mask_to_alpha(data):
-    """PNG gris (type 0) -> blanc + alpha ; tout autre PNG est rendu tel quel."""
+    """Grey PNG (type 0) -> white + alpha; any other PNG is returned unchanged."""
     pos, idat, head = 8, b'', None
     while pos < len(data):
         n, kind = struct.unpack('>I4s', data[pos:pos + 8])
@@ -19,7 +19,7 @@ def mask_to_alpha(data):
     if ctype != 0:
         return data
     if interlace or depth == 16:
-        raise ValueError('PNG gris entrelacé ou 16 bits non géré')
+        raise ValueError('interlaced or 16-bit grey PNG not supported')
     stride, raw = (w * depth + 7) // 8, zlib.decompress(idat)
     prev, out, top = bytearray(stride), bytearray(), (1 << depth) - 1
     for y in range(h):

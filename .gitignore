@@ -1,4 +1,4 @@
-# Contenu de Google : jamais dans le dépôt
+# Google content: never in the repository
 build/
 *.apk
 *.apks

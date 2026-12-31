@@ -1,4 +1,4 @@
-"""Lecture du format Pele (.view / .defs / .css) des cadrans Google."""
+"""Reads the Pele format (.view / .defs / .css) of Google's watch faces."""
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -31,7 +31,7 @@ ATTR = re.compile(r'([\w.:-]+)\s*=\s*("[^"]*"|\'[^\']*\')')
 
 
 def parse_markup(text):
-    """Analyseur tolérant : les .defs ont plusieurs racines et des espaces manquants."""
+    """Lenient parser: .defs files have several roots and missing spaces."""
     root = cur = Node('#root')
     for m in TOKEN.finditer(text):
         close, tag, attrs, selfclose = m.groups()
@@ -39,7 +39,7 @@ def parse_markup(text):
             continue
         if close:
             if cur.tag != tag:
-                raise ValueError(f'balise </{tag}> inattendue dans <{cur.tag}>')
+                raise ValueError(f'unexpected </{tag}> tag inside <{cur.tag}>')
             cur = cur.parent
             continue
         n = Node(tag, {k: v[1:-1] for k, v in ATTR.findall(attrs)}, cur)
@@ -47,7 +47,7 @@ def parse_markup(text):
         if not selfclose:
             cur = n
     if cur is not root:
-        raise ValueError(f'<{cur.tag}> non fermée')
+        raise ValueError(f'<{cur.tag}> is not closed')
     return root
 
 
@@ -61,7 +61,7 @@ class Rule:
         for comp in selector.split():
             m = COMPOUND.match(comp)
             if not m:
-                raise ValueError(f'sélecteur non géré : {selector}')
+                raise ValueError(f'unsupported selector: {selector}')
             tag = m[1] if m[1] != '*' else None
             ids = re.findall(r'#([\w-]+)', m[2]); cls = re.findall(r'\.([\w-]+)', m[2])
             a += len(ids); b += len(cls); c += bool(tag)
@@ -84,22 +84,22 @@ class Rule:
 
 
 def media_ok(cond, env):
-    """« ((A = x) or (A = null)) and (not (B = 1)) » évalué avec env."""
+    """Evaluates "((A = x) or (A = null)) and (not (B = 1))" against env."""
     def test(m):
         val = env.get(m[1])
         return str(val is None if m[2] == 'null' else str(val) == m[2])
     expr = re.sub(r'\(\s*([\w:-]+)\s*=\s*([\w:-]+)\s*\)', lambda m: f'({test(m)})', cond).strip()
     if not re.fullmatch(r'(?:[()\s]|True|False|and\b|or\b|not\b)+', expr):
-        raise ValueError(f'condition non gérée : {cond}')
+        raise ValueError(f'unsupported condition: {cond}')
     return eval(' '.join(expr.split()))
 
 
 @lru_cache(None)
 def css_tree(text):
-    """Feuille de style -> [('@media', condition, enfants) | (sélecteurs, propriétés)]."""
+    """Style sheet -> [('@media', condition, children) | (selectors, properties)]."""
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     out, i = [], 0
-    while (m := re.compile(r'[\s}]*([^{}]+?)\s*\{').match(text, i)):  # « } » en trop toléré
+    while (m := re.compile(r'[\s}]*([^{}]+?)\s*\{').match(text, i)):  # stray "}" tolerated
         depth, j = 1, m.end()
         while depth and j < len(text):
             depth += {'{': 1, '}': -1}.get(text[j], 0); j += 1
@@ -126,13 +126,13 @@ markup = lru_cache(None)(lambda p: parse_markup(read(p)))
 
 
 class View:
-    """Arbre d'un cadran, symboles dépliés et styles calculés."""
+    """Tree of a face, with symbols expanded and styles computed."""
 
     def __init__(self, assets, face, env):
         self.dir, self.env = Path(assets) / face, env
         self.symbols, self.rules = {}, []
         parse_css(css_tree(read(Path(assets) / 'widgets/common_widget.css')), env, self.rules)
-        # Chargé à part par le moteur Pele, avant la vue elle-même.
+        # Loaded separately by the Pele engine, before the view itself.
         self._links(markup(self.dir / 'widgets/widget.defs'), self.dir / 'widgets')
         doc = markup(self.dir / 'main.view')
         self._links(doc, self.dir)
@@ -153,7 +153,7 @@ class View:
                 parse_css(css_tree(read(base / n.attrs['href'])), self.env, self.rules)
             else:
                 for s in markup(base / n.attrs['href']).kids:
-                    for d in s.walk():  # certains symboles en définissent d'autres dans leur <defs>
+                    for d in s.walk():  # some symbols define others in their own <defs>
                         if d.tag == 'symbol': self.symbols[d.id] = d
 
     def _expand(self, node):
@@ -173,7 +173,7 @@ class View:
         for r in sorted((r for r in rules if r.matches(node)), key=lambda r: r.key):
             style.update(r.props)
         style.update({k: v for k, v in node.attrs.items() if k not in ('id', 'class', '#widget')})
-        node.own = {k for k, v in style.items() if v is not inherited.get(k) and v != 'inherit'}  # ni hérité, ni « inherit »
+        node.own = {k for k, v in style.items() if v is not inherited.get(k) and v != 'inherit'}  # neither inherited nor "inherit"
         for k, v in style.items():
             if v == 'inherit' and k in inherited: style[k] = inherited[k]
         node.style, node.states = style, {}
@@ -181,7 +181,7 @@ class View:
             self.cascade(k, {p: style[p] for p in INHERITED if p in style})
 
     def restyle(self, node, classes):
-        """Copie d'un widget avec des classes en plus, comme les pose le moteur selon son contenu."""
+        """Copy of a widget with extra classes, as the engine adds them depending on its content."""
         n = node.clone(node.parent)
         for a, b in zip(n.walk(), node.walk()): a.ord = b.ord
         n.attrs['class'] = ' '.join(node.classes + classes)
@@ -191,7 +191,7 @@ class View:
 
 
 def length(expr, ref, after=0):
-    """« 50%-88 » -> pixels, pour une dimension de référence ; « $ » = fin de l'élément précédent."""
+    """"50%-88" -> pixels, for a reference dimension; "$" = end of the previous element."""
     total = 0.0
     for sign, num, pct, prev in re.findall(r'([+-]?)\s*(?:([\d.]+)(%?)|(\$))', str(expr)):
         v = after if prev else float(num) * (ref / 100 if pct else 1)

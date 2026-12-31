@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Convertit les cadrans « Pele » de l'APK Google Pixel Watch Faces en APK Watch Face Format.
+"""Converts the "Pele" faces of the Google Pixel Watch Faces APK into Watch Face Format APKs.
 
-  ./port.py google.apk scanalog modular     # -> build/scanalog/scanalog.apk, build/modular/…
+  ./port.py google.apk scanalog modular     # -> build/scanalog/scanalog.apk, build/modular_default/…
   ./port.py google.apk all
 
-Tout (images, polices, textes, couleurs) est lu dans l'APK fourni ; rien n'est embarqué ici.
-Les APK produits contiennent des ressources de Google : usage personnel, ne pas les publier.
+Everything (images, fonts, strings, colours) is read from the APK you provide; nothing is bundled here.
+The resulting APKs contain Google resources: personal use only, do not publish them.
 """
 import argparse, itertools, math, os, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +27,7 @@ TYPES = {3: 'SHORT_TEXT', 5: 'RANGED_VALUE', 6: 'MONOCHROMATIC_IMAGE', 7: 'SMALL
 SYSTEM = {1: 'WATCH_BATTERY', 2: 'DATE', 3: 'TIME_AND_DATE', 4: 'STEP_COUNT', 5: 'WORLD_CLOCK', 6: 'APP_SHORTCUT',
           7: 'UNREAD_NOTIFICATION_COUNT', 9: 'NEXT_EVENT', 12: 'SUNRISE_SUNSET', 13: 'DAY_OF_WEEK',
           14: 'FAVORITE_CONTACT', 16: 'DAY_AND_DATE'}
-# Textes que le code Java de Google écrit dans la vue : (identifiants du nœud puis d'un ancêtre) -> ressource.
+# Text that Google's Java code writes into the view: (ids of the node, then of an ancestor) -> resource.
 STATIC = {('bedtime-text-arc', None): 'bedtimemode_bedtime_label', ('title', 'live'): 'expedition_style_seconds_indices_name',
           ('title', 'hours'): 'expedition_style_hours_minutes_label_name', ('tachymeter-label', None): 'chronograph_bezel_style_tachymeter',
           ('telemeter-label', None): 'chronograph_bezel_style_telemeter'}
@@ -36,7 +36,7 @@ LAYOUT = 'COMPLICATIONS_LAYOUT_STYLES'
 
 def run(*a, **k):
     r = subprocess.run([str(x) for x in a], capture_output=True, text=True, **k)
-    if r.returncode: raise RuntimeError(f'échec : {a[0]}\n{r.stdout[-3000:]}{r.stderr[-3000:]}')
+    if r.returncode: raise RuntimeError(f'failed: {a[0]}\n{r.stdout[-3000:]}{r.stderr[-3000:]}')
     return r.stdout
 
 
@@ -47,9 +47,9 @@ def docker(*a, mounts=()):
 
 
 def validate(files):
-    """Validateur officiel de Google. Il sort en code 0 même en cas d'échec : on lit son verdict."""
+    """Google's official validator. It exits with 0 even on failure, so read its verdict."""
     def one(f):
-        # Le schéma borne une palette à 5 couleurs ; la montre n'a pas cette limite. On valide donc une copie tronquée.
+        # The schema caps a palette at 5 colours; the watch does not. So validate a truncated copy.
         check = f.with_name('check.xml')
         check.write_text(re.sub(r'colors="(#\w+(?: #\w+)*)"', lambda m: 'colors="' + ' '.join(m[1].split()[:5]) + '"', f.read_text()))
         out = docker('sh', '-c', f'java -jar /opt/wff-validator.jar {WFF} /w.xml 2>&1', mounts=[(check, '/w.xml:ro')]); check.unlink()
@@ -67,23 +67,23 @@ class Port:
         meta = apk.xml(f'xml/watch_face_{face}')
         self.slots = {int(apk.deref(s[1]['slotId'])[1]): s for s in find(meta, 'ComplicationSlot')}
         self.css = (self.assets / face / 'main.css').read_text()
-        # Couleurs, et variantes de style selon la palette choisie.
+        # Colours, and style variants that depend on the chosen palette.
         self.options = []
         setting = next(find(meta, 'ColorUserStyleSetting'), None)
         if setting:
             self.default_color = int(setting[1].get('defaultOptionIndex', 0))
-            if parent := setting[1].get('parent'): setting = apk.xml(apk.res[parent[1:]]['name'])  # palette partagée entre cadrans
+            if parent := setting[1].get('parent'): setting = apk.xml(apk.res[parent[1:]]['name'])  # palette shared between faces
             wanted = set(re.findall(r'colorway_mapping_id = (\w+)', self.css))
             defs = choose(defs, face, wanted)
             for i, o in enumerate(find(setting, 'ColorOption')):
                 key = apk.deref(o[1]['id'])[0]
                 if key in defs: self.options.append((i, apk.deref(o[1]['displayName'])[0], defs[key][0], defs[key][1] if defs[key][1] in wanted else 'Default'))
-                else: self.skipped.add(f'palette introuvable : {key}')
-        # La montre ignore une palette à une seule entrée : autant écrire ses couleurs en dur.
+                else: self.skipped.add(f'palette not found: {key}')
+        # The watch ignores a palette with a single entry: hard-code its colours instead.
         alone = self.options.pop()[2] if len(self.options) == 1 else None
         self.constant = CONSTANT | {f'color-{chr(97 + i)}': '#FF' + c[1:] for i, c in enumerate([] if self.options else alone or fixed_colors(src, face) or [])}
         self.variants = list(dict.fromkeys(v for *_, v in sorted(self.options, key=lambda o: o[0] != self.default_color))) or ['Default']
-        # Réglages : disposition, listes, interrupteurs. {id: (genre, titre, [(id d'option, valeur CSS, titre, complications)], défaut)}
+        # Settings: layout, lists, toggles. {id: (kind, title, [(option id, CSS value, title, complications)], default)}
         self.axes = {}
         for st in find(meta, 'UserStyleSchema'):
             for tag, a, kids in st[2]:
@@ -101,7 +101,7 @@ class Port:
         self.views, self.token = {}, {}
         self.tubes = tube_colors(src, face) if face == 'tubes' else None
 
-    # ---- ressources -------------------------------------------------------
+    # ---- resources --------------------------------------------------------
     def image(self, href):
         name = slug(f'{self.face}_{Path(href).stem}').lower()
         self.images[name] = self.assets.parent / 'assets' / self.face / href if not href.startswith('./Resources') else self.assets / href.split('/', 2)[2]
@@ -115,18 +115,18 @@ class Port:
     def path(self, d, rule, box): return self.svg(f'<path d="{d}" fill="#fff" fill-rule="{rule}"/>', box)
 
     def pills(self, r, n, c):
-        """Trame de Weave. Google recolore chaque trait par un widget natif, selon sa distance à un point qui suit le
-        poignet ; ici, un dégradé radial découpé par la trame, dont le centre suit aussi l'inclinaison."""
+        """Weave pattern. Google recolours each dash in a native widget, by its distance to a point that follows the
+        wrist; here, a radial gradient cut out by the pattern, whose centre also follows the tilt."""
         S, body = self.size, ''
         for g in n.walk():
             if 'g-tubes' in g.classes:
                 body += f'<g transform="{g.attrs["transform"]}">' + ''.join('<rect fill="#fff" ' + ' '.join(f'{k}="{k_.attrs[k]}"' for k in ('opacity', 'width', 'height', 'x', 'y', 'rx', 'ry')) + '/>' for k_ in g.kids) + '</g>'
         body = re.sub(r'translate\(([\d.]+), ([\d.]+)\)', r'translate(\1 \2)', body)
         stops = [cols[0] if len(set(cols)) == 1 else '|'.join(cols) for cols in zip(*(self.tubes[v][0] for v in self.variants))]
-        for s in stops: self.paint(s)  # en tête de palette : le dégradé prend la palette entière
+        for s in stops: self.paint(s)  # first in the palette: the gradient takes the whole palette
         size, m = 2 * S, S // 2
         light = E('RadialGradient', {'centerX': m + S * .3, 'centerY': m + S * .2, 'radius': '@radius', 'colors': '[CONFIGURATION.themeColor]', 'positions': '@stops'})
-        # La montre rogne chaque calque au groupe : il lui faut la marge du déplacement.
+        # The watch clips each layer to the group, which therefore needs a margin for the movement.
         return [E('Group', {'name': 'g', 'x': -m, 'y': -m, 'width': size, 'height': size},
                   E('PartDraw', {'x': 0, 'y': 0, 'width': size, 'height': size, 'renderMode': 'SOURCE'},
                     E('Gyro', {'x': f'{S / 5:g} / 90 * clamp([ACCELEROMETER_ANGLE_X], -90, 90)', 'y': f'{S / 5:g} / 90 * clamp([ACCELEROMETER_ANGLE_Y], -90, 90)'}),
@@ -148,13 +148,13 @@ class Port:
             while up and up.id != above: up = up.parent
             if n.id == node and (above is None or up): return self.string(res)
 
-    # ---- combinaisons -----------------------------------------------------
+    # ---- combinations -----------------------------------------------------
     def view(self, combo, h24, variant):
         env = {'theme': 1, 'time_format_24_hours': int(h24) if 'time_format_24_hours' in self.css else 1, 'colorway_mapping_id': variant, **dict(combo)}
         key = tuple(sorted(env.items()))
         if key not in self.views:
             v = self.views[key] = View(self.assets, self.face, env)
-            if self.tubes:  # couleurs que le code Java pose après coup sur les aiguilles et les halos
+            if self.tubes:  # colours that the Java code applies afterwards to the hands and halos
                 paint = dict(zip(('hour-hand', 'minute-hand', 'hour-hand-aod', 'minute-hand-aod', 'hand-inner', '1', '2'), [c for i, c in enumerate(self.tubes[variant][1]) if i < 7]))
                 for n in v.root.walk():
                     name = (n.id or '').replace('hour-hand-inner', 'hand-inner').replace('minute-hand-inner', 'hand-inner').replace('hand-inner-aod', 'hand-inner')
@@ -163,7 +163,7 @@ class Port:
         return self.views[key]
 
     def merged(self, draw, canvas, h24s=None):
-        """draw(combo, h24, variante, veille) -> [éléments] ou None ; rend l'arbre fusionné sur tous les réglages."""
+        """draw(combo, h24, variant, ambient) -> [elements] or None; returns the tree merged over all settings."""
         def level(axes, combo):
             if axes:
                 name = axes[0]
@@ -191,23 +191,23 @@ class Port:
         if re.fullmatch(r'#[0-9a-fA-F]{6}', v): return '#FF' + v[1:].upper()
         if v.startswith('['): return v
         if '|' in v or re.fullmatch('color-[a-f]', v): return f'[CONFIGURATION.themeColor.{self.token.setdefault(v, len(self.token))}]'
-        raise ValueError(f'couleur non gérée : {v}')
+        raise ValueError(f'unsupported colour: {v}')
 
     def palette(self, cols, variant):
-        """Couleurs d'une option, dans l'ordre où le cadran s'en sert."""
+        """Colours of an option, in the order the face uses them."""
         out = []
         for token in self.token or {'color-a': 0}:
             names = token.split('|'); c = names[self.variants.index(variant)] if len(names) > 1 else token
             c = cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c)
-            # La montre ne met à jour qu'une fois une couleur en double dans la palette : on les distingue d'une unité.
+            # The watch updates a colour duplicated in the palette only once: make them differ by one unit.
             while c in out: c = c[:-2] + f'{(int(c[-2:], 16) + (1 if int(c[-2:], 16) < 255 else -1 - len(out))) & 255:02X}'
             out.append(c)
         return ' '.join(out)
 
     # ---- complications ----------------------------------------------------
     def groups(self):
-        """WFF limite un cadran à 8 emplacements : on répartit les dispositions en autant de cadrans que nécessaire,
-        en réunissant les emplacements de deux dispositions différentes qui se recouvrent."""
+        """WFF limits a face to 8 slots: spread the layouts over as many faces as needed, merging the slots of
+        two different layouts when they overlap."""
         if LAYOUT not in self.axes: return [(None, {k: [k] for k in self.slots})]
         def kind(i): return 'SMALL_IMAGE' in self.apk.deref(self.slots[i][1]['supportedTypes'])[1], self.bounds(i)[2] >= 200
         def overlap(a, b):
@@ -235,7 +235,7 @@ class Port:
         return l, t, r - l, d - t
 
     def slot(self, sid, members, found):
-        """Un emplacement WFF, pour une ou plusieurs complications Google qui ne s'affichent jamais ensemble."""
+        """One WFF slot, for one or more Google complications that are never shown together."""
         def pick(combo, h24=True, v=None, amb=False):
             here = found[combo, h24, v or self.variants[0], amb]
             return next(((i, *here[i]) for i in members if i in here), None)
@@ -247,7 +247,7 @@ class Port:
         if kind == 'ComplicationArc' or orbit: x = y = 0; w = h = S
         else:
             if kind == 'ComplicationLinear': rects += [self.bounds(i) for i in members]
-            m = 5 if kind == 'ComplicationBulb' else 0  # le trait des anneaux déborde un peu du cadre
+            m = 5 if kind == 'ComplicationBulb' else 0  # ring strokes extend slightly beyond the frame
             x, y = math.floor(min(r[0] for r in rects)) - m, math.floor(min(r[1] for r in rects)) - m
             w, h = math.ceil(max(r[0] + r[2] for r in rects)) + m - x, math.ceil(max(r[1] + r[3] for r in rects)) + m - y
         lead = next((i for i in members if i in self.default_slots), members[0]); a = self.slots[lead][1]
@@ -268,12 +268,12 @@ class Port:
             body = self.finish(self.merged(draw, canvas, (True,)), canvas)
             if body: faces.append(E('Complication', {'type': t}, group(canvas, *body)))
         if kind == 'ComplicationArc':
-            # La montre rogne le contenu à cette forme, dont width/height est le bord EXTÉRIEUR.
+            # The watch clips the content to this shape, whose width/height is the OUTER edge.
             s = n.style; rx, ry, d, _ = rects[0]; sweep = float(s['Complication.sweep-angle'])
             start = float(s.get('angle', 0)) + (float(s['Complication.center-angle']) - sweep / 2 if 'Complication.center-angle' in s else float(s['Complication.start-angle']))
             outer = min(S, d + 44)
             shape = E('BoundingArc', {'centerX': rx + d / 2, 'centerY': ry + d / 2, 'width': outer, 'height': outer, 'startAngle': start - 4, 'endAngle': start + sweep + 4, 'thickness': (outer - d) / 2 + 26})
-        elif orbit:  # elle tourne avec l'aiguille : sa forme est l'anneau qu'elle parcourt
+        elif orbit:  # it turns with the hand: its shape is the ring it travels along
             turn = next(s for s in seen[0][2].dyn if s[0] == 'rot'); rx, ry, rw, rh = rects[0]
             r, half = math.hypot(rx + rw / 2 - turn[1], ry + rh / 2 - turn[2]), max(rw, rh) / 2 + 4
             shape = E('BoundingArc', {'centerX': turn[1], 'centerY': turn[2], 'width': 2 * (r + half), 'height': 2 * (r + half), 'startAngle': 0, 'endAngle': 359.5, 'isRoundEdge': 'TRUE', 'thickness': 2 * half})
@@ -306,7 +306,7 @@ class Port:
         order = {id(e): (e.key or (0, 0)) for e in scene}
         made = {sid: self.slot(sid, m, found) for sid, m in slots.items()}
         made = {k: v for k, v in made.items() if v}
-        # Les emplacements vont directement dans la scène ; chacun passe après les éléments qui le précèdent dans la vue.
+        # Slots go directly into the scene; each one comes after the elements that precede it in the view.
         for e in sorted(made.values(), key=lambda e: e.key):
             at = next((i for i, x in enumerate(scene) if x.tag != 'ComplicationSlot' and self.first(x, order) > e.key), len(scene))
             scene.insert(at, e)
@@ -315,7 +315,7 @@ class Port:
             self.strings['color_style_name'] = {'': 'Color', 'fr': 'Couleur'}
             conf.append(E('ColorConfiguration', {'id': 'themeColor', 'displayName': 'color_style_name', 'defaultValue': self.default_color if any(o[0] == self.default_color for o in self.options) else self.options[0][0]},
                           *(E('ColorOption', {'id': i, 'displayName': self.string(t), 'colors': self.palette(c, v)}) for i, t, c, v in self.options)))
-        elif self.token: raise ValueError(f'couleurs sans palette : {list(self.token)}')
+        elif self.token: raise ValueError(f'colours without a palette: {list(self.token)}')
         for name, (genre, title, opts, default) in self.axes.items():
             if genre == 'bool': conf.append(E('BooleanConfiguration', {'id': slug(name), 'displayName': self.string(title), 'defaultValue': default}))
             elif len(opts) > 1 or name == LAYOUT and opts[0][3]:
@@ -324,7 +324,7 @@ class Port:
         for e in scene:
             for k in e.walk():
                 if k.attrs.get('positions') == '@stops':
-                    # La montre ignore « positions » et répartit les couleurs également : la 3e doit tomber hors de l'écran.
+                    # The watch ignores "positions" and spaces colours evenly: the 3rd one must fall off screen.
                     n = len(self.token) - 1; k.attrs |= {'positions': ' '.join(f'{i / n:.4g}' for i in range(n + 1)), 'radius': S * .55 * n}
                 k._xml = None
             e._xml = None
@@ -346,7 +346,7 @@ class Port:
         (res / 'xml/watch_face_info.xml').write_text(str(E('WatchFaceInfo', None, E('Preview', {'value': '@drawable/preview'}),
             E('Category', {'value': 'CATEGORY_EMPTY'}), E('AvailableInRetail', {'value': 'false'}),
             E('MultipleInstancesAllowed', {'value': 'true'}), E('Editable', {'value': 'true'}))))
-        own = HERE / f'captures/{out.name}.png'  # un cadran scindé n'a pas d'aperçu chez Google : sa capture en tient lieu
+        own = HERE / f'screenshots/{out.name}.png'  # Google has no preview for a split face: use its screenshot instead
         (res / 'drawable-nodpi/preview.png').write_bytes(own.read_bytes() if out.name != self.face and own.exists() else self.apk.zip.read(self.apk.file(f'drawable/preview_{self.face}')))
         used = set(re.findall(r'resource="(\w+)"', xml))
         for name, src in self.images.items():
@@ -377,7 +377,7 @@ class Port:
   </application></manifest>''')
 
     def labels(self, groups):
-        """Nom de chaque cadran ; s'il y en a plusieurs, complété par le mot commun à ses dispositions (« Analog », « Digital »)."""
+        """Name of each face; if there are several, followed by the word its layouts share ("Analog", "Digital")."""
         base = self.apk.strings('string/' + self.apk.label(f'xml/watch_face_{self.face}'))
         if len(groups) == 1: return [('', base)]
         out = []
@@ -391,10 +391,10 @@ class Port:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('apk', type=Path); p.add_argument('faces', nargs='+', help='identifiants, ou « all »')
+    p.add_argument('apk', type=Path); p.add_argument('faces', nargs='+', help='face ids, or "all"')
     p.add_argument('--out', type=Path, default=HERE / 'build')
     p.add_argument('--package', default='local.pixelwff')
-    p.add_argument('--sources', type=Path, help='sources jadx déjà décompilées')
+    p.add_argument('--sources', type=Path, help='already decompiled jadx sources')
     a = p.parse_args(); a.apk = a.apk.resolve(); a.out = a.out.resolve()
     tools = max((SDK / 'build-tools').iterdir(), key=lambda d: [int(x) for x in d.name.split('.') if x.isdigit()])
     platform = max((SDK / 'platforms').glob('android-*/android.jar'), key=lambda f: float(f.parent.name.split('-')[1]))
@@ -405,11 +405,11 @@ def main():
         apk.zip.extractall(cache, [n for n in apk.zip.namelist() if n.startswith('assets/')])
     src = a.sources or cache / 'src'
     if not src.is_dir():
-        print('décompilation (jadx, conteneur sans réseau)…'); src.mkdir()
-        # jadx sort en erreur dès qu'une seule classe échoue : on juge sur les palettes trouvées.
+        print('decompiling (jadx, container without network)…'); src.mkdir()
+        # jadx returns an error as soon as one class fails: judge by the palettes found instead.
         docker('sh', '-c', '/opt/jadx/bin/jadx --no-res -d /out /in.apk >/dev/null 2>&1; true', mounts=[(a.apk, '/in.apk:ro'), (src, '/out')])
     defs, assets, made = palettes(src), cache / 'assets', []
-    if not defs: sys.exit('aucune palette trouvée dans les sources décompilées')
+    if not defs: sys.exit('no palette found in the decompiled sources')
     faces = sorted(d.parent.name for d in assets.glob('*/main.view')) if a.faces == ['all'] else a.faces
     for face in faces:
         port = Port(apk, assets, face, defs, src); groups = port.groups()
@@ -419,14 +419,14 @@ def main():
             made.append((name, out, port, len(slots), len(layouts or [1])))
     bad = 0
     for (name, out, port, slots, layouts), errors in zip(made, validate([m[1] / 'res/raw/watchface.xml' for m in made])):
-        if errors: bad += 1; print(f'{name} : REFUSÉ par le validateur WFF v{WFF}\n  ' + '\n  '.join(errors[:6])); continue
+        if errors: bad += 1; print(f'{name}: REJECTED by the WFF v{WFF} validator\n  ' + '\n  '.join(errors[:6])); continue
         run(tools / 'aapt2', 'compile', '--dir', out / 'res', '-o', out / 'res.zip')
         raw, final = out / 'raw.apk', out / f'{name}.apk'
         run(tools / 'aapt2', 'link', '-o', raw, '-I', platform, '--manifest', out / 'AndroidManifest.xml', out / 'res.zip')
         run(tools / 'zipalign', '-f', '4', raw, final)
         run(tools / 'apksigner', 'sign', '--ks', Path.home() / '.android/debug.keystore', '--ks-pass', 'pass:android', final)
-        print(f'{name} : OK, {final.stat().st_size // 1024} Kio, {len(port.options)} couleurs, {layouts} dispositions, {slots} emplacements')
-        for s in sorted(port.skipped): print('  non porté :', s)
+        print(f'{name}: OK, {final.stat().st_size // 1024} KiB, {len(port.options)} colours, {layouts} layouts, {slots} slots')
+        for s in sorted(port.skipped): print('  not ported:', s)
     sys.exit(bool(bad))
 
 

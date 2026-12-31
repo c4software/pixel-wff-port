@@ -1,4 +1,4 @@
-# Outils Java isolés : jadx (décompilation) et validateur WFF officiel de Google.
+# Isolated Java tools: jadx (decompiler) and Google's official WFF validator.
 FROM alpine:3 AS dl
 ADD https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip /j.zip
 RUN mkdir /jadx && unzip -q /j.zip -d /jadx

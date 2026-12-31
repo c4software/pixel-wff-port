@@ -1,4 +1,4 @@
-"""Rendu d'un arbre Pele en éléments WFF, pour une combinaison de réglages donnée."""
+"""Renders a Pele tree as WFF elements, for one given combination of settings."""
 import math, re, struct, subprocess
 from dataclasses import dataclass, replace
 from pele import INHERITED, length
@@ -13,14 +13,14 @@ WIDTH = {'[DAY_OF_WEEK_S]': 4, '[MONTH_S]': 5, '[AMPM_STRING]': 3, '[TIMEZONE_AB
 CLOCK = ('time-text', 'hour-text', 'minute-text', 'second-text')
 ANIMATED = {'opacity', 'display', 'fill', 'r', 'x', 'y', 'width', 'height', 'rx', 'ry', 'arc-width', 'fill-opacity', 'start-angle', 'sweep-angle', 'font-size'}
 SKIP = {'animate', 'transform', 'animateTransform', 'set', 'gradientArc', 'line', 'textArea'}
-# Parties des complications sans équivalent WFF, ou qui ne servent qu'à l'éditeur de Google.
+# Parts of complications with no WFF equivalent, or only used by Google's editor.
 COMP_SKIP = {'widget-version', 'backdrop', 'single-complication-bg', 'range-arc', 'ticked-progress-bar', 'segments', 'sub-progress-arc',
              'progress-arc-overlap', 'highlight', 'tap-region', 'split-effect-indicator-background', 'zero-disappear', 'text-min-max',
              'text-min-max-aod', 'image-background-circle'}
 
 
 def compose(m, cx, cy, a):
-    """m ∘ rotation de a degrés autour de (cx, cy) ; m = (angle, tx, ty)."""
+    """m ∘ rotation by a degrees around (cx, cy); m = (angle, tx, ty)."""
     c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
     tx, ty = cx - c * cx + s * cy, cy - s * cx - c * cy
     x, y = apply(m, tx, ty)
@@ -41,12 +41,12 @@ class Ctx:
     amb: bool = False
     m: tuple = (0, 0, 0)
     alpha: float = 1
-    after: tuple = (0, 0)      # fin de l'élément précédent, pour « $ »
-    dyn: tuple = ()            # mouvements des ancêtres, à rejouer dans une complication
+    after: tuple = (0, 0)      # end of the previous element, for "$"
+    dyn: tuple = ()            # movements of the ancestors, to replay inside a complication
 
 
 def font_metrics(path, cache={}):
-    """(écart entre centre de ligne et ligne de base, hauteur de capitale), en em."""
+    """(distance from line centre to baseline, cap height), in em."""
     if path not in cache:
         d = path.read_bytes(); cap = 0.71
         for i in range(struct.unpack('>H', d[4:6])[0]):
@@ -62,16 +62,16 @@ def png_size(path): return struct.unpack('>II', path.read_bytes()[16:24])
 
 
 class Renderer:
-    """Port fournit image(), font(), string(), static(), skipped, assets et face."""
+    """Port provides image(), font(), string(), static(), skipped, assets and face."""
 
     def __init__(self, port, canvas):
         self.p, self.canvas = port, canvas
         self.found, self.comp = {}, None
 
-    # ---- styles et géométrie ----------------------------------------------
+    # ---- styles and geometry ----------------------------------------------
     @staticmethod
     def style(n, amb):
-        """Style après les transitions « vers actif » ou « vers veille », y compris celles dont les ancêtres font hériter."""
+        """Style after the "to active" or "to ambient" transitions, including those inherited from ancestors."""
         if amb in n.states: return n.states[amb]
         out = dict(n.style)
         if n.parent and hasattr(n.parent, 'states'):
@@ -102,7 +102,7 @@ class Renderer:
         return x - {'middle': w / 2, 'right': w}.get(hz, 0), y - {'center': h / 2, 'bottom': h}.get(v, 0), w, h
 
     def part(self, tag, n, c, box, alpha, *kids, sub=0, pad=0, **attrs):
-        """Partie WFF : le cadre est entier, la position exacte passe par le contenu et le pivot."""
+        """WFF part: the frame uses integers, the exact position is carried by the content and the pivot."""
         x, y, w, h = box
         cx, cy = apply(c.m, x + w / 2, y + h / 2)
         if pad is None: W, H = max(1, round(w)), max(1, round(h)); X, Y = round(cx - W / 2), round(cy - H / 2)
@@ -113,7 +113,7 @@ class Renderer:
         return [E(tag, {'x': X, 'y': Y, 'width': W, 'height': H, 'alpha': None if a == 255 else a, **rot, **attrs}, *kids, key=(n.ord, sub))]
 
     def move(self, c, key, kids, step):
-        """Groupe animé : ('rot', x, y, expression) ou ('move', ex, ey), en coordonnées absolues."""
+        """Animated group: ('rot', x, y, expression) or ('move', ex, ey), in absolute coordinates."""
         if not kids: return []
         if step[0] == 'rot':
             return [group(self.canvas, E('Transform', {'target': 'angle', 'value': step[3]}), *kids, key=key,
@@ -129,7 +129,7 @@ class Renderer:
         return {k.attrs['attributeName']: e for k in n.kids if k.tag == 'transform' and k.style.get('begin') != 'custom'
                 and (e := self.expr(k.attrs.get('expression', '')))}
 
-    # ---- parcours ---------------------------------------------------------
+    # ---- traversal --------------------------------------------------------
     def node(self, n, c):
         kind = n.attrs.get('#widget', n.tag)
         if n.tag in SKIP or self.hidden(n): return []
@@ -196,7 +196,7 @@ class Renderer:
         e = rate.format(turn / float(span)) + (f' + {zero:g}' if zero else '')
         return self.wrap(n, replace(c, x=x, y=y, w=w, h=h), [('rot', *apply(c.m, px, py), e)])
 
-    # ---- formes -----------------------------------------------------------
+    # ---- shapes -----------------------------------------------------------
     @staticmethod
     def fill(s): return s.get('fill', 'black')
 
@@ -212,8 +212,8 @@ class Renderer:
         return self.part('PartImage', n, c, box, self.opacity(s, c), E('Image', {'resource': name}), pad=None, tintColor=s.get('fill'))
 
     def do_rect(self, n, s, c):
-        x, y, w, h = box = self.place({**s, 'anchor': 'top-left'}, c)  # Pele n'ancre pas les rectangles
-        if w <= 0 or h <= 0 or not {'width', 'height'} <= s.keys(): return []  # comme en SVG, sans taille : rien
+        x, y, w, h = box = self.place({**s, 'anchor': 'top-left'}, c)  # Pele does not anchor rectangles
+        if w <= 0 or h <= 0 or not {'width', 'height'} <= s.keys(): return []  # as in SVG, no size means nothing is drawn
         rx = length(s.get('rx', s.get('ry', 0)), w); ry = length(s.get('ry', s.get('rx', 0)), h)
         rx, ry = min(rx, w / 2), min(ry, h / 2)
         fill = E('Fill', {'color': self.fill(s)})
@@ -222,8 +222,8 @@ class Renderer:
             else E('Rectangle', {'x': ox, 'y': oy, 'width': w, 'height': h}, fill))
 
     def do_gradientRect(self, n, s, c):
-        """Chronograph : un voile noir trois fois plus haut que l'écran, opaque sur son premier tiers, qui glisse sur le
-        fond pour l'éteindre en veille. Seules ses deux positions d'arrêt comptent : devant l'écran, ou au-dessus."""
+        """Chronograph: a black veil three times as tall as the screen, opaque over its first third, which slides over
+        the dial to darken it in ambient mode. Only its two rest positions matter: over the screen, or above it."""
         if length(s.get('y', 0), c.h) <= -c.h: return []
         return self.do_rect(n, {**s, 'fill': s.get('gradient-color1', 'black'), 'x': '0', 'y': '0', 'width': '100%', 'height': '100%'}, c)
 
@@ -246,7 +246,7 @@ class Renderer:
             k = self.comp; start, sweep = k['start'], k['sweep']; end = f"{start:g} + {sweep:g} * {k['ratio']}"
             if n.id == 'progress-arc' and k['ratio']: tr = [E('Transform', {'target': 'endAngle', 'value': end})]
             if n.id == 'progress-complement-arc' and k['ratio']: tr = [E('Transform', {'target': 'startAngle', 'value': end})]
-        elif moving and not c.amb:  # arcs « cache » : ils reculent depuis leur point de départ
+        elif moving and not c.amb:  # "cover" arcs: they shrink back from their starting point
             tr = [E('Transform', {'target': 'startAngle', 'value': f'{start:g} + ({moving})'})]; sweep = -360
         if sweep < 0: start, sweep = start + sweep, -sweep
         if not sweep: return []
@@ -257,7 +257,7 @@ class Renderer:
                          pad=math.ceil(thick / 2) + 1)
 
     def do_path(self, n, s, c):
-        """WFF n'a pas de tracé libre : on le convertit en image, teintée ensuite."""
+        """WFF has no free-form path: convert it to an image, tinted afterwards."""
         if 'd' not in s: return []
         pts, cur = [], (0.0, 0.0)
         for op, args in re.findall(r'([MmLlHhVvAaZz])([^MmLlHhVvAaZz]*)', s['d']):
@@ -274,9 +274,9 @@ class Renderer:
         name = self.p.path(s['d'], s.get('fill-rule', 'nonzero'), (x0, y0, w, h))
         return self.part('PartImage', n, c, (c.x + x0, c.y + y0, w, h), self.opacity(s, c), E('Image', {'resource': name}), pad=None, tintColor=self.fill(s))
 
-    # ---- textes -----------------------------------------------------------
+    # ---- text -------------------------------------------------------------
     def content(self, n, h24):
-        """(modèle, expressions, longueur estimée) du texte affiché."""
+        """(template, expressions, estimated length) of the displayed text."""
         if self.comp:
             src = {'comp-text': 'TEXT', 'title': 'TITLE'}.get(n.id)
             return ('%s', [f'[COMPLICATION.{src}]'], 6) if src else None
@@ -297,7 +297,7 @@ class Renderer:
             return (buf, [], len(buf)) if buf.strip() else None
         fmt = re.sub('%([TR])', lambda m: re.sub(r'\w', lambda x: '%' + x[0], STRFTIME[m[1]]), fmt)
         lit, params = '', []
-        if fmt.startswith('UTC'): lit, params, fmt = '%s', ['[TIMEZONE_ABB]'], fmt[3:]  # le code Google y met le nom du fuseau
+        if fmt.startswith('UTC'): lit, params, fmt = '%s', ['[TIMEZONE_ABB]'], fmt[3:]  # Google's code puts the time zone name here
         for tok in re.findall(r'%.|[^%]+', fmt):
             if tok[0] == '%': lit += '%s'; params.append(STRFTIME[tok[1]])
             else: lit += tok
@@ -315,7 +315,7 @@ class Renderer:
     def do_text(self, n, s, c):
         text = self.content(n, self.p.h24)
         if not text: 
-            if not self.comp: self.p.skipped.add(f'texte sans contenu ({n.id or n.parent.id})')
+            if not self.comp: self.p.skipped.add(f'text without content ({n.id or n.parent.id})')
             return []
         size = float(s['font-size']); off, cap = self.metrics(s)
         base = c.y + (length(s['y'], c.h) if 'y' in s else c.h / 2 + cap * size / 2)
@@ -335,12 +335,12 @@ class Renderer:
         return self.arc_text(n, s, c, x, y, abs(r), at, r < 0, text, size, s.get('text-anchor', 'start'))
 
     def arc_text(self, n, s, c, x, y, r, at, inward, text, size, anchor, sub=0):
-        """Texte dont la ligne de base suit un cercle ; TextCircular centre la ligne sur son rayon."""
+        """Text whose baseline follows a circle; TextCircular centres the line on its radius."""
         r += (-1 if inward else 1) * self.metrics(s)[0] * size
         half = min(170, math.degrees(size * (.72 * text[2] + .8) / r) / 2)
         lo, hi = (at - half, at + half) if anchor == 'middle' else (at, at + 2 * half) if (anchor == 'start') != inward else (at - 2 * half, at)
         mid = math.radians((lo + hi) / 2)
-        if half > 60: bx, by, reach = x, y, r + size  # texte long : tout le cercle
+        if half > 60: bx, by, reach = x, y, r + size  # long text: the whole circle
         else: bx, by, reach = x + r * math.sin(mid), y - r * math.cos(mid), 2 * r * math.sin(math.radians(half) / 2) + size
         a, b = (hi, lo) if inward else (lo, hi)
         align = {'middle': 'CENTER', 'end': 'END'}.get(anchor, 'START')

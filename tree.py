@@ -1,7 +1,7 @@
-"""Arbre XML du cadran, et fusion des rendus obtenus pour chaque combinaison de réglages.
+"""XML tree of the face, and merging of the renders made for each combination of settings.
 
-Chaque élément porte une clé (ordre du nœud Pele dont il vient). Un même nœud rendu dans deux
-combinaisons est comparé : identique, il n'est émis qu'une fois ; différent, il devient un choix.
+Every element has a key (order of the Pele node it comes from). When one node is rendered in two
+combinations, the results are compared: if identical it is emitted once, if different it becomes a choice.
 """
 from xml.sax.saxutils import escape, quoteattr
 
@@ -40,7 +40,7 @@ class E:
 
 
 class Switch(E):
-    """Choix sur un axe : {valeur: [éléments]}."""
+    """Choice along one axis: {value: [elements]}."""
 
     def __init__(self, axis, options, key):
         super().__init__('#switch', {'axis': axis}, key=key)
@@ -55,14 +55,14 @@ class Switch(E):
 
 
 def rows(lists):
-    """Aligne des listes d'éléments par clé."""
+    """Aligns lists of elements by key."""
     maps = [{e.key: e for e in l} for l in lists]
     for k in sorted({k for m in maps for k in m}):
         yield k, [m.get(k) for m in maps]
 
 
 def join_colors(lists):
-    """Variantes de style selon la palette : mêmes formes, seules les couleurs changent (« a|black|f »)."""
+    """Style variants that depend on the palette: same shapes, only the colours change ("a|black|f")."""
     def one(es):
         ref = next(e for e in es if e is not None)
         if isinstance(ref, str): return ref
@@ -78,7 +78,7 @@ def join_colors(lists):
 
 
 def join_ambient(on, amb, canvas):
-    """Fond enchaîné entre l'écran actif et la veille."""
+    """Cross-fade between the active screen and ambient mode."""
     def variant(a): return E('Variant', {'mode': 'AMBIENT', 'target': 'alpha', 'value': a})
     def alpha(e): return e.attrs.get('alpha', 255)
     def fade(e, a, b):
@@ -103,7 +103,7 @@ def join_ambient(on, amb, canvas):
 
 
 def join(axis, lists):
-    """Fusionne {valeur: [éléments]} ; une valeur None est sans objet (complication absente)."""
+    """Merges {value: [elements]}; a None value does not apply (complication not present)."""
     lists = {v: l for v, l in lists.items() if l is not None}
     if len(lists) < 2: return next(iter(lists.values()), None)
     out = []
@@ -125,7 +125,7 @@ def group(canvas, *kids, key=None, **attrs):
 
 
 def resolve(es, canvas, kinds):
-    """Remplace les choix par des éléments WFF. kinds : {axe: 'list' | 'bool' | 'h24'}."""
+    """Replaces the choices with WFF elements. kinds: {axis: 'list' | 'bool' | 'h24'}."""
     merged = []
     for e in es:
         last = merged[-1] if merged else None
@@ -155,6 +155,6 @@ def resolve(es, canvas, kinds):
 
 
 def single(kids, canvas, always=False):
-    """Une option n'accepte qu'un seul élément, et pas un autre choix."""
+    """An option accepts a single element only, and not another choice."""
     if not kids and not always: return []
     return kids if len(kids) == 1 and kids[0].tag in DIRECT else [group(canvas, *kids)]

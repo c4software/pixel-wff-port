@@ -1,4 +1,4 @@
-"""Complications : contenu par type de données, à partir des mêmes styles CSS que le moteur Pele."""
+"""Complications: content per data type, from the same CSS styles as the Pele engine."""
 import math, re
 from dataclasses import replace
 from pele import length
@@ -15,7 +15,7 @@ WITH_ICON = [(ICON, 'comp-w-icon comp-layout-icon'), (None, '')]
 
 class Complication(Renderer):
     def faces(self, n, c, kind, ctype, view):
-        """Contenu d'une complication pour un type de données ; une branche par présence d'icône ou de titre."""
+        """Content of a complication for one data type; one branch per presence of an icon or a title."""
         variants = [(None, '')] if 'IMAGE' in ctype else VARIANTS.get(ctype, WITH_ICON) if kind == 'ComplicationBulb' else WITH_ICON
         make = {'ComplicationBulb': self.bulb, 'ComplicationArc': self.arc, 'ComplicationLinear': self.linear}[kind]
         body = []
@@ -48,7 +48,7 @@ class Complication(Renderer):
         return out
 
     def comp_image(self, n, s, c):
-        """Une source peut fournir une icône déjà colorée, insensible à tintColor : on s'en sert de masque."""
+        """A provider may supply an already coloured icon, which ignores tintColor: use it as a mask."""
         box = self.place(s, c)
         if self.comp['type'] == 'SMALL_IMAGE':
             return self.part('PartImage', n, c, box, self.opacity(s, c), E('Image', {'resource': '[COMPLICATION.SMALL_IMAGE]'}), pad=None)
@@ -69,7 +69,7 @@ class Complication(Renderer):
                 if under is None or up: return k
 
     def side(self, n, base, amb):
-        """Contenu montré en veille : la version « -aod » si le cadran l'affiche, sinon celle de l'écran actif."""
+        """Content shown in ambient mode: the "-aod" version if the face displays it, else the active one."""
         aod = self.child(n, base + '-aod')
         return base + '-aod' if amb and aod and self.alpha(aod, True) else base
 
@@ -106,7 +106,7 @@ class Complication(Renderer):
             ts = {**ts, 'text-transform': 'uppercase'}
             parts += self.part('PartText', img, c, (tx, base - size * .75 - off * size, room, size * 1.5), self.opacity(ts, c),
                                E('Text', {'align': align, 'maxLines': 1, 'ellipsis': 'TRUE'}, self.font(ts, ('%s', ['[COMPLICATION.TEXT]'], 6), size)), pad=None, sub=5)
-        if self.icon and text and not left:  # icône + texte centrés ensemble, selon la longueur du texte
+        if self.icon and text and not left:  # icon + text centred together, based on the text length
             parts = self.move(c, (img.ord, 9), parts, ('move', f'clamp(({w - used:g} - {length_px}) / 2, 0, {w:g})', '0'))
         return out + parts
 
@@ -126,7 +126,7 @@ class Complication(Renderer):
         deg = lambda px: math.degrees(px / (d / 2))
         gap = deg(4); t0 = start + (deg(icon) + gap if self.icon else 0)
         alpha = c.alpha * self.alpha(self.child(n, side), c.amb)
-        # Comme Pele, l'arc de progression commence après le texte, selon sa longueur (chiffre ~0,6 em, 7 caractères au plus).
+        # As in Pele, the progress arc starts after the text, based on its length (a digit is ~0.6 em, 7 characters at most).
         begin = f'({t0 + gap + deg(thick / 2):g} + {deg(size * .6):g} * clamp(textLength([COMPLICATION.TEXT]), 1, 7))'
         end = f'{begin} + ({last:g} - {begin}) * {ratio}'
 
@@ -136,14 +136,14 @@ class Complication(Renderer):
                 paint or E('Stroke', {'color': self.fill(st), 'thickness': t, 'cap': 'ROUND'}), *extra), pad=math.ceil(t / 2) + 1, sub=sub)
 
         def label(a0, a1, align):
-            off, cap = self.metrics(ts); r = h / 2 - length(ts['y'], h)  # ligne de base ; retournée, elle passe de l'autre côté des capitales
+            off, cap = self.metrics(ts); r = h / 2 - length(ts['y'], h)  # baseline; when flipped, it moves to the other side of the capitals
             r += (cap - off if flip else off) * size
             a, b = (a1, a0) if flip else (a0, a1)
             font = self.font(ts, ('%s', ['[COMPLICATION.TEXT]'], 6), size)
             return [E('PartText', {'x': 0, 'y': 0, 'width': self.canvas[0], 'height': self.canvas[1], 'alpha': None if alpha == 1 else round(255 * alpha)},
                       E('TextCircular', {'centerX': cx, 'centerY': cy, 'width': 2 * r, 'height': 2 * r, 'startAngle': a, 'endAngle': b,
                                          'direction': 'COUNTER_CLOCKWISE' if flip else 'CLOCKWISE', 'align': align,
-                                         # Calé à la fin, le texte touche pile la limite : un arrondi suffit à la montre pour l'abréger à tort.
+                                         # End-aligned text lands exactly on the limit: a rounding error is enough for the watch to truncate it.
                                          'ellipsis': None if align == 'END' else 'TRUE'}, font), key=(tn.ord, 0))]
 
         def picture(at):
@@ -153,7 +153,7 @@ class Complication(Renderer):
             return self.icon_at(img, m, box, c.alpha, self.fill(self.style(img, False)))
 
         out = []
-        # Fond en pastille : « arc-fill-background » (curved) ou « arc-background » (texte ou image seuls).
+        # Pill background: "arc-fill-background" (curved) or "arc-background" (text or image only).
         for bg in (self.child(n, 'arc-fill-background'), next((k for k in (self.child(n, 'arc-background') or n).kids if k.tag == 'arc' and 'color-c' in k.classes), None)):
             if bg is None or self.hidden(bg) or self.hidden(bg.parent) or c.amb: continue
             b = bg.style

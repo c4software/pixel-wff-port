@@ -1,4 +1,4 @@
-"""Extraction de l'APK Google : ressources, emplacements, palettes."""
+"""Reads the Google APK: resources, complication slots, palettes."""
 import re, subprocess, zipfile
 from pathlib import Path
 
@@ -28,14 +28,14 @@ class Apk:
         return {loc: v[1:-1] for loc, v in self.by_name[name]['values'].items() if v.startswith('"')}
 
     def deref(self, value):
-        """@0x7f… -> (nom de ressource, valeur par défaut)."""
+        """@0x7f… -> (resource name, default value)."""
         if value.startswith('@') and (r := self.res.get(value[1:])):
             v = r['values'].get('', next(iter(r['values'].values()), ''))
             return r['name'].split('/', 1)[1], v.strip('"')
         return None, value
 
     def xml(self, name):
-        """Arbre [(tag, attrs, enfants)] d'un XML compilé."""
+        """[(tag, attrs, children)] tree of a compiled XML file."""
         path = name if name == 'AndroidManifest.xml' else self.file(name)
         out = subprocess.run([self.aapt2, 'dump', 'xmltree', '--file', path, self.path],
                              check=True, capture_output=True, text=True).stdout
@@ -53,13 +53,13 @@ class Apk:
 
 
     def label(self, schema):
-        """Nom du cadran : libellé du service dont les métadonnées pointent sur ce schéma."""
+        """Face name: label of the service whose metadata points to this schema."""
         for svc in find(self.xml('AndroidManifest.xml'), 'service'):
             for md in find(svc, 'meta-data'):
                 ref = md[1].get('resource', '')
                 if ref[1:] in self.res and self.res[ref[1:]]['name'] == schema:
                     return self.deref(svc[1]['label'])[0]
-        # Modular et Weave construisent leur schéma dans le code : pas de métadonnée, on se fie au nom.
+        # Modular and Weave build their schema in code: no metadata, so go by the name.
         name = schema.replace('xml/watch_face_', '') + '_watch_face_name'
         if 'string/' + name in self.by_name: return name
         raise KeyError(schema)
@@ -76,8 +76,8 @@ HEX = r'Color\.parseColor\("(#[0-9A-Fa-f]{6,8})"\)'
 
 
 def palettes(sources):
-    """[(fichier, identifiant, couleurs, variante de style)] : elles ne sont que dans le code. On repère la
-    forme des appels, pas le nom (obscurci) des classes, pour survivre à un changement de version."""
+    """[(file, id, colours, style variant)]: they only exist in the code. Match the shape of the calls,
+    not the (obfuscated) class names, so that this survives a version change."""
     out = []
     for f in Path(sources).rglob('*.java'):
         text = f.read_text(errors='replace')
@@ -96,7 +96,7 @@ def palettes(sources):
 
 
 def choose(defs, face, wanted):
-    """Un même identifiant a plusieurs définitions : celles du cadran d'abord, puis la variante attendue."""
+    """One id can have several definitions: the face's own come first, then the expected variant."""
     best = {}
     for f, key, cols, variant in defs:
         score = (f.parent.name == face, variant in wanted, variant == 'Default')
@@ -105,7 +105,7 @@ def choose(defs, face, wanted):
 
 
 def tube_colors(sources, face):
-    """Weave : {variante: ([3 couleurs du dégradé], [couleurs des aiguilles et des halos])}, écrites dans son service."""
+    """Weave: {variant: ([3 gradient colours], [hand and halo colours])}, hard-coded in its service."""
     out = {'Default': (['color-a', 'color-c', 'color-d'], ['color-a'] * 4 + ['black', 'color-a', 'color-d', 'color-a'])}
     for f in Path(sources).glob(f'**/{face}/*.java'):
         for m in re.finditer(rf'new \w+\("(\w+)"((?:, {HEX}){{3}})((?:, "[\w#-]+"){{8}})\)', f.read_text(errors='replace')):
@@ -114,7 +114,7 @@ def tube_colors(sources, face):
 
 
 def fixed_colors(sources, face):
-    """Arts & Culture n'a pas de palette : couleurs de repli de son service, quand aucune œuvre n'est chargée."""
+    """Arts & Culture has no palette: fallback colours of its service, used when no artwork is loaded."""
     for f in Path(sources).glob(f'**/{face}/*.java'):
         text = f.read_text(errors='replace')
         if m := re.search(rf'\w+\({HEX}, {HEX}\)', text):
