@@ -61,12 +61,29 @@ def rows(lists):
         yield k, [m.get(k) for m in maps]
 
 
+def coloured(e):
+    """Whether everything the element draws has a colour; an image used as a mask draws nothing itself."""
+    return all(any(a in x.attrs for x in k.walk() for a in COLORS) or k.attrs.get('renderMode') == 'MASK' for k in e.walk() if k.tag.startswith('Part'))
+
+
+def bake(e, alpha):
+    """Moves the opacity of an element into its colours ("color-a@204")."""
+    def faded(v):
+        name, _, old = v.partition('@')
+        return f'{name}@{round(int(old or 255) * alpha / 255)}'
+    def tint(k): return k if isinstance(k, str) else k.but({a: faded(v) if a in COLORS else v for a, v in k.attrs.items()}, [tint(x) for x in k.kids])
+    e = tint(e)
+    return e.but({a: v for a, v in e.attrs.items() if a != 'alpha'})
+
+
 def join_colors(lists):
     """Style variants that depend on the palette: same shapes, only the colours change ("a|black|f")."""
     def one(es):
         ref = next(e for e in es if e is not None)
         if isinstance(ref, str): return ref
         same = [e if e is not None and not isinstance(e, str) and e.tag == ref.tag else None for e in es]
+        if len({e.attrs.get('alpha', 255) for e in same if e}) > 1 and all(coloured(e) for e in same if e):  # the opacity differs too: carry it in the colours
+            same = [e and bake(e, e.attrs.get('alpha', 255)) for e in same]; ref = next(e for e in same if e)
         attrs = dict(ref.attrs)
         for a in COLORS:
             if a in attrs:
@@ -114,7 +131,7 @@ def join(axis, lists):
         if all(isinstance(e, Switch) and e.axis == ref.axis for e in es):
             vals = dict.fromkeys(v for e in es for v in e.options)
             out.append(Switch(ref.axis, {v: join(axis, {w: e.options.get(v, []) for w, e in zip(lists, es)}) for v in vals}, key)); continue
-        if all(e is not None and e.tag == ref.tag and e.tag in CONTAINERS and str(e.but(kids=e.meta)) == str(ref.but(kids=ref.meta)) for e in es):
+        if all(e is not None and e.tag == ref.tag and e.tag in CONTAINERS and e.tag != 'AnalogClock' and str(e.but(kids=e.meta)) == str(ref.but(kids=ref.meta)) for e in es):
             out.append(ref.but(kids=ref.meta + join(axis, {v: e.content for v, e in zip(lists, es)}))); continue
         out.append(Switch(axis, {v: [e] for v, e in zip(lists, es) if e is not None}, key))
     return out
@@ -124,12 +141,14 @@ def group(canvas, *kids, key=None, **attrs):
     return E('Group', {'name': 'g', 'x': 0, 'y': 0, 'width': canvas[0], 'height': canvas[1], **attrs}, *kids, key=key)
 
 
-def resolve(es, canvas, kinds):
-    """Replaces the choices with WFF elements. kinds: {axis: 'list' | 'bool' | 'h24'}."""
-    merged = []
+def resolve(es, canvas, kinds, cuts=()):
+    """Replaces the choices with WFF elements. kinds: {axis: 'list' | 'bool' | 'h24'}.
+    cuts: positions of the complication slots, which a merged choice must not span."""
+    merged, prev = [], None
     for e in es:
         last = merged[-1] if merged else None
-        if isinstance(e, Switch) and isinstance(last, Switch) and e.axis == last.axis:
+        apart = last and any(prev < k < e.key[0] for k in cuts); prev = e.key[0]
+        if isinstance(e, Switch) and isinstance(last, Switch) and e.axis == last.axis and not apart:
             merged[-1] = Switch(e.axis, {v: last.options.get(v, []) + e.options.get(v, []) for v in dict.fromkeys([*last.options, *e.options])}, last.key)
         else: merged.append(e)
     out = []
@@ -146,11 +165,11 @@ def resolve(es, canvas, kinds):
         if kinds[e.axis] == 'h24':
             for v, kids in opts.items():
                 cond = E('Transform', {'target': 'alpha', 'value': '[IS_24_HOUR_MODE] ? 255 : 0' if v else '[IS_24_HOUR_MODE] ? 0 : 255'})
-                if kids: out.append(group(canvas, cond, *kids))
+                if kids: out.append(group(canvas, cond, *kids, key=e.key))
             continue
         tag = 'List' if kinds[e.axis] == 'list' else 'Boolean'
         opts = [E(tag + 'Option', {'id': v}, *single(k, canvas)) for v, k in opts.items() if k]
-        if opts: out.append(E(tag + 'Configuration', {'id': e.axis}, *opts))
+        if opts: out.append(E(tag + 'Configuration', {'id': e.axis}, *opts, key=e.key))
     return out
 
 

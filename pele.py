@@ -125,11 +125,17 @@ read = lru_cache(None)(lambda p: Path(p).read_text())
 markup = lru_cache(None)(lambda p: parse_markup(read(p)))
 
 
+def inside(root, path):
+    """The path, provided it stays under root: file names come from the APK."""
+    if not path.resolve().is_relative_to(root.resolve()): raise ValueError(f'path outside the assets: {path}')
+    return path
+
+
 class View:
     """Tree of a face, with symbols expanded and styles computed."""
 
     def __init__(self, assets, face, env):
-        self.dir, self.env = Path(assets) / face, env
+        self.assets, self.dir, self.env = Path(assets), Path(assets) / face, env
         self.symbols, self.rules = {}, []
         parse_css(css_tree(read(Path(assets) / 'widgets/common_widget.css')), env, self.rules)
         # Loaded separately by the Pele engine, before the view itself.
@@ -150,9 +156,9 @@ class View:
             if n.tag != 'link':
                 continue
             if n.attrs['rel'] == 'stylesheet':
-                parse_css(css_tree(read(base / n.attrs['href'])), self.env, self.rules)
+                parse_css(css_tree(read(inside(self.assets, base / n.attrs['href']))), self.env, self.rules)
             else:
-                for s in markup(base / n.attrs['href']).kids:
+                for s in markup(inside(self.assets, base / n.attrs['href'])).kids:
                     for d in s.walk():  # some symbols define others in their own <defs>
                         if d.tag == 'symbol': self.symbols[d.id] = d
 

@@ -4,7 +4,7 @@ Converts the faces of the **Google Pixel Watch Faces** app into *Watch Face Form
 
 Google keeps some faces for some watch models. Its app describes them in an internal format ("Pele": `.view`, `.css` and `.defs` files); this script reads it and rewrites it in the public Wear OS format. Nothing is drawn by hand: shapes, colours, fonts, strings and layouts all come from the APK you provide.
 
-**Neither the Google APK nor any resource extracted from it is in this repository.** Download the version used here yourself: [Google Pixel Watch Faces 5.0.231 on APKMirror](https://www.apkmirror.com/apk/google-inc/google-watch-faces-wear-os/google-pixel-watch-faces-wear-os-5-0-231-924930285-release/).
+**Neither the Google APK nor any resource extracted from it is in this repository.** Download the version used here yourself: [Google Pixel Watch Faces 5.0.231 (`.apk` file) on APKMirror](https://www.apkmirror.com/apk/google-inc/google-watch-faces-wear-os/google-pixel-watch-faces-wear-os-5-0-231-924930285-release/).
 
 ## The faces
 
@@ -20,13 +20,15 @@ Screenshots taken on a Pixel Watch 3 (41 mm) set to French: active screen on the
 
 ## Requirements
 
-- Python 3, no extra module;
-- the Android SDK (`build-tools` and one platform), in `~/Android/Sdk` or `$ANDROID_HOME`;
+- Python 3.9 or later, no extra module;
+- Java 17 or later, for the SDK tools;
+- the Android SDK (`build-tools`, `platform-tools` and one platform, API 31 or later), in `~/Android/Sdk` or `$ANDROID_HOME`;
 - `rsvg-convert` (`librsvg` package);
 - Docker, for the decompiler (jadx) and Google's official validator, both run without network access;
 - the Android debug key `~/.android/debug.keystore`, created by Android Studio or with:
 
 ```sh
+mkdir -p ~/.android
 keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
   -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 ```
@@ -61,8 +63,9 @@ The resulting APKs contain Google resources: they are for personal use, do not p
 - **Arts & Culture** shows a single fixed artwork.
 - **Reveal** always stays revealed.
 - **Corsa**: two complications turn with the hand and their touch areas overlap, so a tap may open the wrong one.
+- Titles are shown in round complications only, not in arc or linear ones.
 - **Concentric**, half-dial layout: a few numbers are cut off at the left edge. Whether the original does the same is unknown.
-- Checked on a single watch, in French, with the 24-hour format. Every layout was looked at, but only a few colour palettes; the 12-hour format, the on/off options and the on-watch editor were not tested.
+- Checked on a single watch, in French, with the 24-hour format, then on a Wear OS 7 emulator, in English, with the 12-hour format. Every layout was looked at on the watch, but only a few colour palettes; the on/off options and the on-watch editor were not tested. The latest corrections were only seen on the emulator.
 
 ## The code
 

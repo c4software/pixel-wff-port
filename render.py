@@ -1,7 +1,7 @@
 """Renders a Pele tree as WFF elements, for one given combination of settings."""
-import math, re, struct, subprocess
+import math, re, struct
 from dataclasses import dataclass, replace
-from pele import INHERITED, length
+from pele import INHERITED, inside, length
 from tree import E, group
 
 TIME = {'hour24': '[HOUR_0_23]', 'min': '[MINUTE]', 'sec': '[SECOND]', 'sec.deg': '([SECOND] * 6)'}
@@ -9,7 +9,7 @@ HANDS = {'HourHand': '[HOUR_0_11_MINUTE] * {:g}|12', 'MinuteHand': '[MINUTE] * {
          'SecondHand': '[SECOND] * {:g}|60', 'SweepSecondHand': '[SECOND_MILLISECOND] * {:g}|60'}
 STRFTIME = {'m': '[MONTH_Z]', 'd': '[DAY_Z]', 'e': '[DAY]', 'b': '[MONTH_S]', 'M': '[MINUTE_Z]', 'S': '[SECOND_Z]', 'H': '[HOUR_0_23_Z]',
             'I': '[HOUR_1_12_Z]', 'p': '[AMPM_STRING]', 'a': '[DAY_OF_WEEK_S]', 'T': 'H:M:S', 'R': 'H:M'}
-WIDTH = {'[DAY_OF_WEEK_S]': 4, '[MONTH_S]': 5, '[AMPM_STRING]': 3, '[TIMEZONE_ABB]': 5}
+WIDTH = {'[DAY_OF_WEEK_S]': 4, '[MONTH_S]': 5, '[AMPM_STRING]': 6, '[TIMEZONE_ABB]': 5}
 CLOCK = ('time-text', 'hour-text', 'minute-text', 'second-text')
 ANIMATED = {'opacity', 'display', 'fill', 'r', 'x', 'y', 'width', 'height', 'rx', 'ry', 'arc-width', 'fill-opacity', 'start-angle', 'sweep-angle', 'font-size'}
 SKIP = {'animate', 'transform', 'animateTransform', 'set', 'gradientArc', 'line', 'textArea'}
@@ -122,7 +122,7 @@ class Renderer:
         return [group(self.canvas, *tr, *kids, key=key)]
 
     def expr(self, text):
-        text = re.sub(r'getDataBinding\([`"\']time\.([\w.]+)[`"\'],\s*0\)', lambda m: TIME.get(m[1], '?'), text)
+        text = re.sub(r'getDataBinding\([`"\']time\.([\w.]+)[`"\'],\s*0\)', lambda m: TIME.get(m[1], '[?]'), text)
         return None if 'getDataBinding' in text or '?]' in text or '`' in text or not re.search(r'\[', text) else ' '.join(text.split())
 
     def transforms(self, n):
@@ -153,7 +153,7 @@ class Renderer:
             co, si = round(math.cos(a), 5), round(math.sin(a), 5)
             steps.append(('move', f'{co:g} * ({ex}) - {si:g} * ({ey})', f'{si:g} * ({ex}) + {co:g} * ({ey})') if c.m[0] else ('move', ex, ey))
         if 'angle' in tr: steps.append(('rot', *apply(c.m, px, py), tr['angle']))
-        if self.comp and n.id == 'progress-indicator':
+        if self.comp and n.id == 'progress-indicator' and self.comp['ratio']:
             k = self.comp; steps.append(('rot', *apply(c.m, px, py), f"{k['start']:g} + {k['sweep']:g} * {k['ratio']}"))
         m = compose(c.m, px, py, float(s['angle'])) if float(s.get('angle', 0)) and 'angle' not in tr else c.m
         return self.wrap(n, replace(c, x=x, y=y, w=w, h=h, m=m), steps)
@@ -310,7 +310,7 @@ class Renderer:
         return E('Font', {'family': self.p.font(s['font-family'], max(0, round(-ls, 4))), 'size': size, 'color': self.fill(s), 'letterSpacing': ls if ls > 0 else None},
                  E('Upper', None, tpl) if s.get('text-transform') == 'uppercase' else tpl)
 
-    def metrics(self, s): return font_metrics(self.p.assets / 'fonts' / f"{s['font-family']}.ttf")
+    def metrics(self, s): return font_metrics(inside(self.p.assets, self.p.assets / 'fonts' / f"{s['font-family']}.ttf"))
 
     def do_text(self, n, s, c):
         text = self.content(n, self.p.h24)

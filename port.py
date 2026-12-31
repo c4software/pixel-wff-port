@@ -7,20 +7,20 @@
 Everything (images, fonts, strings, colours) is read from the APK you provide; nothing is bundled here.
 The resulting APKs contain Google resources: personal use only, do not publish them.
 """
-import argparse, itertools, math, os, re, shutil, subprocess, sys
+import argparse, math, os, re, shutil, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 from apk import Apk, choose, find, fixed_colors, palettes, tube_colors
 from complications import Complication
 from fonts import prepare
-from pele import View, length
+from pele import View, inside
 from png import mask_to_alpha
 from render import Ctx, Renderer
 from tree import COLORS, E, group, join, join_ambient, join_colors, resolve
 
 HERE = Path(__file__).resolve().parent
-SDK = Path(os.environ.get('ANDROID_HOME', Path.home() / 'Android/Sdk'))
+SDK = Path(os.environ.get('ANDROID_HOME') or Path.home() / 'Android/Sdk')
 IMAGE, WFF, MAX_SLOTS = 'pixel-wff-tools', 5, 8
 CONSTANT = {'black': '#FF000000', 'white': '#FFFFFFFF', 'color-black': '#FF000000', 'color-white': '#FFFFFFFF', 'none': '#00000000'}
 TYPES = {3: 'SHORT_TEXT', 5: 'RANGED_VALUE', 6: 'MONOCHROMATIC_IMAGE', 7: 'SMALL_IMAGE', 13: 'GOAL_PROGRESS', 14: 'WEIGHTED_ELEMENTS'}
@@ -42,7 +42,7 @@ def run(*a, **k):
 
 def docker(*a, mounts=()):
     vols = [x for src, dst in mounts for x in ('-v', f'{src}:{dst}')]
-    return run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
+    return run('docker', 'run', '--rm', '--init', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
                '-e', 'HOME=/tmp', *vols, IMAGE, *a)
 
 
@@ -52,12 +52,18 @@ def validate(files):
         # The schema caps a palette at 5 colours; the watch does not. So validate a truncated copy.
         check = f.with_name('check.xml')
         check.write_text(re.sub(r'colors="(#\w+(?: #\w+)*)"', lambda m: 'colors="' + ' '.join(m[1].split()[:5]) + '"', f.read_text()))
-        out = docker('sh', '-c', f'java -jar /opt/wff-validator.jar {WFF} /w.xml 2>&1', mounts=[(check, '/w.xml:ro')]); check.unlink()
+        try: out = docker('sh', '-c', f'java -jar /opt/wff-validator.jar {WFF} /w.xml 2>&1', mounts=[(check, '/w.xml:ro')])
+        finally: check.unlink()
         return [] if 'PASSED' in out and 'FAILED' not in out else [l for l in out.splitlines() if 'SEVERE' in l or 'FAILED' in l] or [out[-500:]]
     with ThreadPoolExecutor(4) as pool: return list(pool.map(one, files))
 
 
 def slug(v): return re.sub(r'\W', '_', v)
+
+
+def argb(c, alpha=255):
+    c = c.upper() if len(c) == 9 else '#FF' + c[1:].upper()
+    return f'#{round(int(c[1:3], 16) * alpha / 255):02X}{c[3:]}'
 
 
 class Port:
@@ -70,9 +76,12 @@ class Port:
         # Colours, and style variants that depend on the chosen palette.
         self.options = []
         setting = next(find(meta, 'ColorUserStyleSetting'), None)
+        self.color_title = None
         if setting:
             self.default_color = int(setting[1].get('defaultOptionIndex', 0))
             if parent := setting[1].get('parent'): setting = apk.xml(apk.res[parent[1:]]['name'])  # palette shared between faces
+            title = setting[1].get('displayName') or next(find(setting, 'ColorUserStyleSetting'), setting)[1].get('displayName', '')
+            self.color_title = self.apk.deref(title)[0]
             wanted = set(re.findall(r'colorway_mapping_id = (\w+)', self.css))
             defs = choose(defs, face, wanted)
             for i, o in enumerate(find(setting, 'ColorOption')):
@@ -81,7 +90,7 @@ class Port:
                 else: self.skipped.add(f'palette not found: {key}')
         # The watch ignores a palette with a single entry: hard-code its colours instead.
         alone = self.options.pop()[2] if len(self.options) == 1 else None
-        self.constant = CONSTANT | {f'color-{chr(97 + i)}': '#FF' + c[1:] for i, c in enumerate([] if self.options else alone or fixed_colors(src, face) or [])}
+        self.constant = CONSTANT | {f'color-{chr(97 + i)}': argb(c) for i, c in enumerate([] if self.options else alone or fixed_colors(src, face) or [])}
         self.variants = list(dict.fromkeys(v for *_, v in sorted(self.options, key=lambda o: o[0] != self.default_color))) or ['Default']
         # Settings: layout, lists, toggles. {id: (kind, title, [(option id, CSS value, title, complications)], default)}
         self.axes = {}
@@ -104,7 +113,7 @@ class Port:
     # ---- resources --------------------------------------------------------
     def image(self, href):
         name = slug(f'{self.face}_{Path(href).stem}').lower()
-        self.images[name] = self.assets.parent / 'assets' / self.face / href if not href.startswith('./Resources') else self.assets / href.split('/', 2)[2]
+        self.images[name] = inside(self.assets, self.assets / self.face / href if not href.startswith('./Resources') else self.assets / href.split('/', 2)[2])
         return name
 
     def svg(self, body, box):
@@ -112,7 +121,7 @@ class Port:
         self.images[name] = (body, box)
         return name
 
-    def path(self, d, rule, box): return self.svg(f'<path d="{d}" fill="#fff" fill-rule="{rule}"/>', box)
+    def path(self, d, rule, box): return self.svg(f'<path d={quoteattr(d)} fill="#fff" fill-rule={quoteattr(rule)}/>', box)
 
     def pills(self, r, n, c):
         """Weave pattern. Google recolours each dash in a native widget, by its distance to a point that follows the
@@ -120,7 +129,7 @@ class Port:
         S, body = self.size, ''
         for g in n.walk():
             if 'g-tubes' in g.classes:
-                body += f'<g transform="{g.attrs["transform"]}">' + ''.join('<rect fill="#fff" ' + ' '.join(f'{k}="{k_.attrs[k]}"' for k in ('opacity', 'width', 'height', 'x', 'y', 'rx', 'ry')) + '/>' for k_ in g.kids) + '</g>'
+                body += f'<g transform={quoteattr(g.attrs["transform"])}>' + ''.join('<rect fill="#fff" ' + ' '.join(f'{k}={quoteattr(k_.attrs[k])}' for k in ('opacity', 'width', 'height', 'x', 'y', 'rx', 'ry')) + '/>' for k_ in g.kids) + '</g>'
         body = re.sub(r'translate\(([\d.]+), ([\d.]+)\)', r'translate(\1 \2)', body)
         stops = [cols[0] if len(set(cols)) == 1 else '|'.join(cols) for cols in zip(*(self.tubes[v][0] for v in self.variants))]
         for s in stops: self.paint(s)  # first in the palette: the gradient takes the whole palette
@@ -135,7 +144,7 @@ class Port:
 
     def font(self, family, tight=0):
         name = slug(family + (f'_t{tight}' if tight else '')).lower()
-        self.fonts[name] = self.assets / 'fonts' / f'{family}.ttf', tight
+        self.fonts[name] = inside(self.assets, self.assets / 'fonts' / f'{family}.ttf'), tight
         return name
 
     def string(self, name):
@@ -177,8 +186,8 @@ class Port:
             return join('h24', by)
         return level(list(self.axes), ())
 
-    def finish(self, es, canvas):
-        es = resolve(es or [], canvas, {'h24': 'h24', **{slug(k): v[0] for k, v in self.axes.items()}})
+    def finish(self, es, canvas, cuts=()):
+        es = resolve(es or [], canvas, {'h24': 'h24', **{slug(k): v[0] for k, v in self.axes.items()}}, cuts)
         for e in es:
             for k in e.walk():
                 for a in COLORS:
@@ -187,10 +196,11 @@ class Port:
         return es
 
     def paint(self, v):
-        if v in self.constant: return self.constant[v]
-        if re.fullmatch(r'#[0-9a-fA-F]{6}', v): return '#FF' + v[1:].upper()
+        c, _, alpha = v.partition('@')
         if v.startswith('['): return v
-        if '|' in v or re.fullmatch('color-[a-f]', v): return f'[CONFIGURATION.themeColor.{self.token.setdefault(v, len(self.token))}]'
+        if '|' in v or re.fullmatch('color-[a-f]', c) and c not in self.constant: return f'[CONFIGURATION.themeColor.{self.token.setdefault(v, len(self.token))}]'
+        c = self.constant.get(c, c)
+        if re.fullmatch(r'#([0-9a-fA-F]{2}){3,4}', c): return argb(c, int(alpha or 255))
         raise ValueError(f'unsupported colour: {v}')
 
     def palette(self, cols, variant):
@@ -198,7 +208,8 @@ class Port:
         out = []
         for token in self.token or {'color-a': 0}:
             names = token.split('|'); c = names[self.variants.index(variant)] if len(names) > 1 else token
-            c = cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c)
+            c, _, alpha = c.partition('@')
+            c = argb(cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c), int(alpha or 255))
             # The watch updates a colour duplicated in the palette only once: make them differ by one unit.
             while c in out: c = c[:-2] + f'{(int(c[-2:], 16) + (1 if int(c[-2:], 16) < 255 else -1 - len(out))) & 255:02X}'
             out.append(c)
@@ -302,7 +313,8 @@ class Port:
             found[combo, h24, v, amb] = r.found
             return es
         self.token = {}
-        scene = self.finish(self.merged(draw, (S, S)), (S, S))
+        scene = self.merged(draw, (S, S))
+        scene = self.finish(scene, (S, S), sorted({n.ord for here in found.values() for n, _ in here.values()}))
         order = {id(e): (e.key or (0, 0)) for e in scene}
         made = {sid: self.slot(sid, m, found) for sid, m in slots.items()}
         made = {k: v for k, v in made.items() if v}
@@ -312,8 +324,8 @@ class Port:
             scene.insert(at, e)
         conf = []
         if self.options:
-            self.strings['color_style_name'] = {'': 'Color', 'fr': 'Couleur'}
-            conf.append(E('ColorConfiguration', {'id': 'themeColor', 'displayName': 'color_style_name', 'defaultValue': self.default_color if any(o[0] == self.default_color for o in self.options) else self.options[0][0]},
+            if not self.color_title: self.strings['color_style_name'] = {'': 'Color', 'fr': 'Couleur'}
+            conf.append(E('ColorConfiguration', {'id': 'themeColor', 'displayName': self.string(self.color_title) if self.color_title else 'color_style_name', 'defaultValue': self.default_color if any(o[0] == self.default_color for o in self.options) else self.options[0][0]},
                           *(E('ColorOption', {'id': i, 'displayName': self.string(t), 'colors': self.palette(c, v)}) for i, t, c, v in self.options)))
         elif self.token: raise ValueError(f'colours without a palette: {list(self.token)}')
         for name, (genre, title, opts, default) in self.axes.items():
@@ -396,21 +408,39 @@ def main():
     p.add_argument('--package', default='local.pixelwff')
     p.add_argument('--sources', type=Path, help='already decompiled jadx sources')
     a = p.parse_args(); a.apk = a.apk.resolve(); a.out = a.out.resolve()
-    tools = max((SDK / 'build-tools').iterdir(), key=lambda d: [int(x) for x in d.name.split('.') if x.isdigit()])
-    platform = max((SDK / 'platforms').glob('android-*/android.jar'), key=lambda f: float(f.parent.name.split('-')[1]))
-    apk = Apk(a.apk, tools / 'aapt2')
+    number = lambda name: [int(x) for x in re.findall(r'\d+', name)]
+    tools = max((d.parent for d in SDK.glob('build-tools/*/aapt2')), key=lambda d: number(d.name), default=None)
+    platform = max(SDK.glob('platforms/android-*/android.jar'), key=lambda f: number(f.parent.name), default=None)
+    keystore = Path.home() / '.android/debug.keystore'
+    if not zipfile.is_zipfile(a.apk): sys.exit(f'not an APK: {a.apk}')
+    if not tools or not platform: sys.exit(f'Android SDK build-tools or platform not found in {SDK} (see README)')
+    if not keystore.is_file(): sys.exit(f'missing debug key: {keystore} (see README)')
+    if lost := [t for t in ('docker', 'java', 'rsvg-convert') if not shutil.which(t)]: sys.exit(f'missing tools: {", ".join(lost)} (see README)')
+    if subprocess.run(['docker', 'image', 'inspect', IMAGE], capture_output=True).returncode: sys.exit(f'Docker is not running, or the image is missing: docker build -t {IMAGE} .')
+    try: apk = Apk(a.apk, tools / 'aapt2')
+    except subprocess.CalledProcessError as e: sys.exit(f'aapt2 cannot read {a.apk} (an .apkm bundle is not an APK)\n{e.stderr[-500:]}')
     cache = a.out / '_cache' / f'{a.apk.stat().st_size}-{int(a.apk.stat().st_mtime)}'
+    cache.mkdir(parents=True, exist_ok=True)
+    for old in cache.glob('partial-*'): shutil.rmtree(old, ignore_errors=True)
+    partial = Path(tempfile.mkdtemp(prefix='partial-', dir=cache))  # moved into place once complete, so that an interrupted run is not reused
     if not (cache / 'assets').is_dir():
-        cache.mkdir(parents=True, exist_ok=True)
-        apk.zip.extractall(cache, [n for n in apk.zip.namelist() if n.startswith('assets/')])
+        apk.zip.extractall(partial, [n for n in apk.zip.namelist() if n.startswith('assets/')])
+        if not list(partial.glob('assets/*/main.view')): shutil.rmtree(partial); sys.exit('no Pele watch face in this APK')
+        (partial / 'assets').rename(cache / 'assets')
+    assets, made = cache / 'assets', []
+    known = sorted(d.parent.name for d in assets.glob('*/main.view'))
+    faces = known if a.faces == ['all'] else a.faces
+    if wrong := [f for f in faces if f not in known]: sys.exit(f'unknown faces: {", ".join(wrong)}\navailable: {", ".join(known)}')
     src = a.sources or cache / 'src'
     if not src.is_dir():
-        print('decompiling (jadx, container without network)…'); src.mkdir()
-        # jadx returns an error as soon as one class fails: judge by the palettes found instead.
-        docker('sh', '-c', '/opt/jadx/bin/jadx --no-res -d /out /in.apk >/dev/null 2>&1; true', mounts=[(a.apk, '/in.apk:ro'), (src, '/out')])
-    defs, assets, made = palettes(src), cache / 'assets', []
+        if a.sources: sys.exit(f'no such directory: {src}')
+        print('decompiling (jadx, container without network)…'); out = partial / 'src'; out.mkdir()
+        # jadx returns an error as soon as one class fails: only reject a run that was killed, then judge by the palettes found.
+        docker('sh', '-c', '/opt/jadx/bin/jadx --no-res -d /out /in.apk >/dev/null 2>&1; [ $? -lt 128 ]', mounts=[(a.apk, '/in.apk:ro'), (out, '/out')])
+        if palettes(out): out.rename(src)
+    shutil.rmtree(partial, ignore_errors=True)
+    defs = palettes(src) if src.is_dir() else []
     if not defs: sys.exit('no palette found in the decompiled sources')
-    faces = sorted(d.parent.name for d in assets.glob('*/main.view')) if a.faces == ['all'] else a.faces
     for face in faces:
         port = Port(apk, assets, face, defs, src); groups = port.groups()
         for (suffix, label), (layouts, slots) in zip(port.labels(groups), groups):
@@ -423,8 +453,8 @@ def main():
         run(tools / 'aapt2', 'compile', '--dir', out / 'res', '-o', out / 'res.zip')
         raw, final = out / 'raw.apk', out / f'{name}.apk'
         run(tools / 'aapt2', 'link', '-o', raw, '-I', platform, '--manifest', out / 'AndroidManifest.xml', out / 'res.zip')
-        run(tools / 'zipalign', '-f', '4', raw, final)
-        run(tools / 'apksigner', 'sign', '--ks', Path.home() / '.android/debug.keystore', '--ks-pass', 'pass:android', final)
+        aligned = out / 'aligned.apk'; run(tools / 'zipalign', '-f', '4', raw, aligned)
+        run(tools / 'apksigner', 'sign', '--ks', keystore, '--ks-pass', 'pass:android', '--out', final, aligned)
         print(f'{name}: OK, {final.stat().st_size // 1024} KiB, {len(port.options)} colours, {layouts} layouts, {slots} slots')
         for s in sorted(port.skipped): print('  not ported:', s)
     sys.exit(bool(bad))

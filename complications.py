@@ -1,22 +1,25 @@
 """Complications: content per data type, from the same CSS styles as the Pele engine."""
-import math, re
+import math
 from dataclasses import replace
 from pele import length
 from render import Ctx, Renderer, apply
-from tree import E, group
+from tree import E
 
-RATIO = {'RANGED_VALUE': 'clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / ([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1)',
-         'GOAL_PROGRESS': 'clamp([COMPLICATION.GOAL_PROGRESS_VALUE] / [COMPLICATION.GOAL_PROGRESS_TARGET_VALUE], 0, 1)'}
+# An empty range (min = max, or a target of 0) counts as no progress.
+RATIO = {'RANGED_VALUE': '([COMPLICATION.RANGED_VALUE_MAX] > [COMPLICATION.RANGED_VALUE_MIN] ? clamp(([COMPLICATION.RANGED_VALUE_VALUE] - [COMPLICATION.RANGED_VALUE_MIN]) / '
+                         '([COMPLICATION.RANGED_VALUE_MAX] - [COMPLICATION.RANGED_VALUE_MIN]), 0, 1) : 0)',
+         'GOAL_PROGRESS': '([COMPLICATION.GOAL_PROGRESS_TARGET_VALUE] > 0 ? clamp([COMPLICATION.GOAL_PROGRESS_VALUE] / [COMPLICATION.GOAL_PROGRESS_TARGET_VALUE], 0, 1) : 0)'}
 ICON, TITLE = '[COMPLICATION.MONOCHROMATIC_IMAGE] != null', '[COMPLICATION.TITLE] != null'
 VARIANTS = {'SHORT_TEXT': [(f'({ICON}) && ({TITLE})', 'comp-w-icon comp-w-title comp-layout-icon-title'), (ICON, 'comp-w-icon comp-layout-icon'),
                            (TITLE, 'comp-w-title comp-layout-title'), (None, '')]}
 WITH_ICON = [(ICON, 'comp-w-icon comp-layout-icon'), (None, '')]
+WITH_TITLE = [WITH_ICON[0], (TITLE, 'comp-w-title comp-layout-title'), (None, '')]
 
 
 class Complication(Renderer):
     def faces(self, n, c, kind, ctype, view):
         """Content of a complication for one data type; one branch per presence of an icon or a title."""
-        variants = [(None, '')] if 'IMAGE' in ctype else VARIANTS.get(ctype, WITH_ICON) if kind == 'ComplicationBulb' else WITH_ICON
+        variants = [(None, '')] if 'IMAGE' in ctype else VARIANTS.get(ctype, WITH_TITLE) if kind == 'ComplicationBulb' else WITH_ICON
         make = {'ComplicationBulb': self.bulb, 'ComplicationArc': self.arc, 'ComplicationLinear': self.linear}[kind]
         body = []
         for _, extra in variants:
@@ -41,7 +44,7 @@ class Complication(Renderer):
         c = replace(c, x=x, y=y, w=w, h=h, alpha=c.alpha * self.alpha(n, c.amb), dyn=())
         out = self.kids(n, c)
         if self.comp['type'] == 'WEIGHTED_ELEMENTS':
-            bar = next(k for k in n.walk() if k.id == 'background-arc'); b = bar.style; t = length(b.get('arc-width', 8), w); d = w - 2 * t if s.get('arc-alignment') else length(b['width'], w)
+            bar = next(k for k in n.walk() if k.id == 'background-arc'); b = self.style(bar, c.amb); t = length(b.get('arc-width', 8), w); d = length(b['width'], w)
             a0, a1 = self.comp['start'], self.comp['start'] + self.comp['sweep']
             out = [e for e in out if e.key[0] != bar.ord] + self.part('PartDraw', bar, c, (x + (w - d) / 2, y + (h - d) / 2, d, d), c.alpha * (.5 if c.amb else 1), lambda ox, oy: E(
                 'Arc', {'centerX': ox + d / 2, 'centerY': oy + d / 2, 'width': d, 'height': d, 'startAngle': a0, 'endAngle': a1, 'direction': 'CLOCKWISE'}, self.weighted(t, 'ROUND')), pad=math.ceil(t))
@@ -98,7 +101,7 @@ class Complication(Renderer):
             if disc and not self.hidden(disc) and not c.amb:
                 r = length(disc.style['r'], w); parts += self.part('PartDraw', disc, c, (ix + iw / 2 - r, y + h / 2 - r, 2 * r, 2 * r), c.alpha, lambda ox, oy: E(
                     'Ellipse', {'x': ox, 'y': oy, 'width': 2 * r, 'height': 2 * r}, E('Fill', {'color': self.fill(disc.style)})))
-            parts += self.icon_at(img, c, (ix, y + (h - iw) / 2, iw, iw), c.alpha, self.fill(img.style)) if self.comp['type'] != 'SMALL_IMAGE' else \
+            parts += self.icon_at(img, c, (ix, y + (h - iw) / 2, iw, iw), c.alpha, self.fill(self.style(img, c.amb))) if self.comp['type'] != 'SMALL_IMAGE' else \
                 self.part('PartImage', img, c, (ix, y + (h - iw) / 2, iw, iw), c.alpha, E('Image', {'resource': '[COMPLICATION.SMALL_IMAGE]'}), pad=None)
         if text:
             align = 'START' if left or self.icon else 'CENTER'
@@ -150,7 +153,8 @@ class Complication(Renderer):
             t = math.radians(at); r = d / 2
             box = (cx + r * math.sin(t) - icon / 2, cy - r * math.cos(t) - icon / 2, icon, icon)
             m = replace(c, m=self.spin(c.m, box, at + (180 if flip else 0)))
-            return self.icon_at(img, m, box, c.alpha, self.fill(self.style(img, False)))
+            if ctype == 'SMALL_IMAGE': return self.part('PartImage', img, m, box, c.alpha, E('Image', {'resource': '[COMPLICATION.SMALL_IMAGE]'}), pad=None)
+            return self.icon_at(img, m, box, c.alpha, self.fill(self.style(img, c.amb)))
 
         out = []
         # Pill background: "arc-fill-background" (curved) or "arc-background" (text or image only).
@@ -159,7 +163,7 @@ class Complication(Renderer):
             b = bg.style
             out += stroke(bg, b, turn + float(b.get('start-angle', 0)), turn + float(b.get('start-angle', 0)) + float(b.get('sweep-angle', 60)),
                           self.opacity(b, c) * self.alpha(bg, False) * (1 if bg.id else self.alpha(bg.parent, False)), length(b['arc-width'], w))
-        if self.icon: out += picture(start + deg(icon) / 2)
+        if self.icon: out += picture(start + (sweep if 'IMAGE' in ctype else deg(icon)) / 2)
         if ctype in RATIO or ctype == 'WEIGHTED_ELEMENTS':
             back = self.child(n, 'background-arc'); move = E('Transform', {'target': 'startAngle', 'value': begin})
             fade = self.alpha(back.parent, c.amb)
