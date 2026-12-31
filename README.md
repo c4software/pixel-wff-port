@@ -73,4 +73,6 @@ Les APK produits contiennent des ressources de Google : ils sont pour un usage p
 | `complications.py` | complications rondes, en arc et en ligne |
 | `fonts.py`, `png.py` | polices figées, masques d'images |
 
-Projet personnel, sans lien avec Google. Les cadrans, leurs noms et leurs visuels appartiennent à leurs propriétaires.
+## Licence
+
+Le code est sous licence [MIT](LICENSE). Elle ne couvre pas les cadrans, leurs noms ni leurs visuels, y compris dans les captures : ils appartiennent à leurs propriétaires. Projet personnel, sans lien avec Google.
