@@ -13,6 +13,8 @@ STRFTIME = {'m': '[MONTH_Z]', 'd': '[DAY_Z]', 'e': '[DAY]', 'b': '[MONTH_S]', 'M
 WIDTH = {'[DAY_OF_WEEK_S]': 4, '[MONTH_S]': 5, '[AMPM_STRING]': 6, '[TIMEZONE_ABB]': 5}
 CLOCK = ('time-text', 'hour-text', 'minute-text', 'second-text')
 ANIMATED = {'opacity', 'display', 'fill', 'r', 'x', 'y', 'width', 'height', 'rx', 'ry', 'arc-width', 'fill-opacity', 'start-angle', 'sweep-angle', 'font-size'}
+# Touching a small dial of the Chronograph starts Google's stopwatch. A WFF face cannot keep a start time: open the Clock app.
+LAUNCH = dict.fromkeys(('time-hour-subdial', 'time-minute-subdial', 'time-second-subdial'), 'com.google.android.deskclock')
 SKIP = {'animate', 'transform', 'animateTransform', 'set', 'gradientArc', 'line', 'textArea'}
 # Parts of complications with no WFF equivalent, or only used by Google's editor.
 COMP_SKIP = {'widget-version', 'backdrop', 'single-complication-bg', 'range-arc', 'ticked-progress-bar', 'segments', 'sub-progress-arc',
@@ -120,6 +122,7 @@ class Renderer:
     # ---- traversal --------------------------------------------------------
     def node(self, n, c):
         kind = n.attrs.get('#widget', n.tag)
+        if n.id in LAUNCH and not c.amb: return self.launch(n, self.style(n, False), c)
         if n.tag in SKIP or self.hidden(n): return []
         if self.comp and n.id in COMP_SKIP: return []
         s = self.style(n, c.amb)
@@ -197,7 +200,10 @@ class Renderer:
         name = self.p.image(s['href'])
         box = self.place(s, c, png_size(self.p.images[name]))
         if box[2] <= 0 or box[3] <= 0: return []
-        return self.part('PartImage', n, c, box, self.opacity(s, c), E('Image', {'resource': name}), pad=None, tintColor=s.get('fill'))
+        picture = E('Image', {'resource': name})
+        if n.id == 'art-work':  # Google downloads artworks; let the user choose pictures, a tap shows the next one
+            picture = E('Photos', {'source': '[CONFIGURATION.artwork]', 'defaultImageResource': name, 'change': 'TAP', 'width': round(box[2]), 'height': round(box[3])})
+        return self.part('PartImage', n, c, box, self.opacity(s, c), picture, pad=None, tintColor=s.get('fill'))
 
     def do_rect(self, n, s, c):
         x, y, w, h = box = self.place({**s, 'anchor': 'top-left'}, c)  # Pele does not anchor rectangles
@@ -243,6 +249,12 @@ class Renderer:
                          lambda ox, oy: E('Arc', {'centerX': ox + d / 2, 'centerY': oy + d / 2, 'width': d, 'height': d, 'startAngle': start, 'endAngle': start + sweep,
                                                   'direction': 'CLOCKWISE'}, E('Stroke', {'color': self.fill(s), 'thickness': thick, 'cap': cap}), *tr),
                          pad=math.ceil(thick / 2) + 1)
+
+    def launch(self, n, s, c):
+        """Invisible disc that opens an application."""
+        d = 2 * length(s['r'], c.w); size = {'x': 0, 'y': 0, 'width': d, 'height': d}
+        return self.part('PartDraw', n, c, (c.x + length(s['cx'], c.w) - d / 2, c.y + length(s['cy'], c.h) - d / 2, d, d), 1,
+                         E('Launch', {'target': LAUNCH[n.id]}), E('Ellipse', size, E('Fill', {'color': '#00000000'})), pad=None)
 
     def do_path(self, n, s, c):
         """WFF has no free-form path: convert it to an image, tinted afterwards."""

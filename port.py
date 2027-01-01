@@ -11,18 +11,20 @@ import argparse, math, os, re, shutil, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape, quoteattr
 from apk import Apk, choose, find, fixed_colors, palettes, tube_colors
 from complications import Complication, arc_span
 from fonts import prepare
 from pele import View, inside
 from png import mask_to_alpha
-from render import Ctx, Renderer
+from render import Ctx, Renderer, apply
 from tree import COLORS, E, group, join, join_ambient, join_colors, resolve
 
 HERE = Path(__file__).resolve().parent
 SDK = Path(os.environ.get('ANDROID_HOME') or Path.home() / 'Android/Sdk')
-IMAGE, WFF, MAX_SLOTS = 'pixel-wff-tools', 5, 8
+PHOTOS = {'artwork': ({'': 'Artwork', 'fr': 'Œuvre'}, 'MULTIPLE')}
+IMAGE, TAPS, HALO, WFF, MAX_SLOTS = 'pixel-wff-tools', 'taps', 'halo', 5, 9  # the schema says 8 slots, but the watch accepts 9
 CONSTANT = {'black': '#FF000000', 'white': '#FFFFFFFF', 'color-black': '#FF000000', 'color-white': '#FFFFFFFF', 'none': '#00000000'}
 TYPES = {3: 'SHORT_TEXT', 5: 'RANGED_VALUE', 6: 'MONOCHROMATIC_IMAGE', 7: 'SMALL_IMAGE', 13: 'GOAL_PROGRESS', 14: 'WEIGHTED_ELEMENTS'}
 SYSTEM = {1: 'WATCH_BATTERY', 2: 'DATE', 3: 'TIME_AND_DATE', 4: 'STEP_COUNT', 5: 'WORLD_CLOCK', 6: 'APP_SHORTCUT',
@@ -32,7 +34,7 @@ SYSTEM = {1: 'WATCH_BATTERY', 2: 'DATE', 3: 'TIME_AND_DATE', 4: 'STEP_COUNT', 5:
 STATIC = {('bedtime-text-arc', None): 'bedtimemode_bedtime_label', ('title', 'live'): 'expedition_style_seconds_indices_name',
           ('title', 'hours'): 'expedition_style_hours_minutes_label_name', ('tachymeter-label', None): 'chronograph_bezel_style_tachymeter',
           ('telemeter-label', None): 'chronograph_bezel_style_telemeter'}
-LAYOUT = 'COMPLICATIONS_LAYOUT_STYLES'
+LAYOUT, HIDE = 'COMPLICATIONS_LAYOUT_STYLES', 'hideSimpleComplications'
 
 
 def run(*a, **k):
@@ -47,15 +49,36 @@ def docker(*a, mounts=()):
                '-e', 'HOME=/tmp', *vols, IMAGE, *a)
 
 
+def checked(xml):
+    """Copies of a face that the validator can read. The schema caps a palette at 5 colours and a face at 8 slots, and
+    rejects nested slots; the watch does not. So check the face without the other slots, then those slots on their own."""
+    def face():
+        root = ElementTree.fromstring(xml)
+        for o in root.iter('ColorOption'): o.set('colors', ' '.join(o.get('colors').split()[:5]))
+        return root, root.find('Scene')
+    root, scene = face(); own = scene.findall('ComplicationSlot'); extra = own[8:]
+    for slot in extra: scene.remove(slot)
+    for parent in [p for g in scene.findall('Group') if g.get('name') in (TAPS, HALO) for p in g.iter()]:
+        for slot in parent.findall('ComplicationSlot'):
+            extra.append(slot); at = list(parent).index(slot); parent.remove(slot)
+            parent.insert(at, ElementTree.fromstring('<PartDraw x="0" y="0" width="1" height="1"><Rectangle x="0" y="0" width="1" height="1"><Fill color="#FF000000"/></Rectangle></PartDraw>'))
+    yield root
+    for i in range(0, len(extra), 8):
+        root, scene = face()
+        for o in root.iter('ListOption'): o.attrib.pop('complicationSlotIds', None)
+        for e in list(scene): scene.remove(e)
+        for k, slot in enumerate(extra[i:i + 8]): slot.set('slotId', str(k)); scene.append(slot)
+        yield root
+
+
 def validate(files):
     """Google's official validator. It exits with 0 even on failure, so read its verdict."""
     def one(f):
-        # The schema caps a palette at 5 colours; the watch does not. So validate a truncated copy.
-        check = f.with_name('check.xml')
-        check.write_text(re.sub(r'colors="(#\w+(?: #\w+)*)"', lambda m: 'colors="' + ' '.join(m[1].split()[:5]) + '"', f.read_text()))
-        try: out = docker('sh', '-c', f'java -jar /opt/wff-validator.jar {WFF} /w.xml 2>&1', mounts=[(check, '/w.xml:ro')])
-        finally: check.unlink()
-        return [] if 'PASSED' in out and 'FAILED' not in out else [l for l in out.splitlines() if 'SEVERE' in l or 'FAILED' in l] or [out[-500:]]
+        with tempfile.TemporaryDirectory() as tmp:
+            copies = list(checked(f.read_text()))
+            for i, root in enumerate(copies): ElementTree.ElementTree(root).write(Path(tmp) / f'{i}.xml', 'utf-8', True)
+            out = docker('sh', '-c', f'for f in /w/*.xml; do java -jar /opt/wff-validator.jar {WFF} $f 2>&1; done', mounts=[(tmp, '/w:ro')])
+        return [] if out.count('PASSED') == len(copies) and 'FAILED' not in out else [l for l in out.splitlines() if 'SEVERE' in l or 'FAILED' in l] or [out[-500:]]
     with ThreadPoolExecutor(4) as pool: return list(pool.map(one, files))
 
 
@@ -124,23 +147,60 @@ class Port:
     def path(self, d, rule, box): return self.svg(f'<path d={quoteattr(d)} fill="#fff" fill-rule={quoteattr(rule)}/>', box)
 
     def pills(self, n):
-        """Weave pattern. Google recolours each dash in a native widget, by its distance to a point that follows the
-        wrist; here, a radial gradient cut out by the pattern, whose centre also follows the tilt."""
-        S, body = self.size, ''
-        for g in n.walk():
-            if 'g-tubes' in g.classes:
-                body += f'<g transform={quoteattr(g.attrs["transform"])}>' + ''.join('<rect fill="#fff" ' + ' '.join(f'{k}={quoteattr(k_.attrs[k])}' for k in ('opacity', 'width', 'height', 'x', 'y', 'rx', 'ry')) + '/>' for k_ in g.kids) + '</g>'
-        body = re.sub(r'translate\(([\d.]+), ([\d.]+)\)', r'translate(\1 \2)', body)
-        stops = [cols[0] if len(set(cols)) == 1 else '|'.join(cols) for cols in zip(*(self.tubes[v][0] for v in self.variants))]
-        for s in stops: self.paint(s)  # first in the palette: the gradient takes the whole palette
-        size, m = 2 * S, S // 2
-        light = E('RadialGradient', {'centerX': m + S * .3, 'centerY': m + S * .2, 'radius': '@radius', 'colors': '[CONFIGURATION.themeColor]', 'positions': '@stops'})
-        # The watch clips each layer to the group, which therefore needs a margin for the movement.
-        return [E('Group', {'name': 'g', 'x': -m, 'y': -m, 'width': size, 'height': size},
-                  E('PartDraw', {'x': 0, 'y': 0, 'width': size, 'height': size, 'renderMode': 'SOURCE'},
-                    E('Gyro', {'x': f'{S / 5:g} / 90 * clamp([ACCELEROMETER_ANGLE_X], -90, 90)', 'y': f'{S / 5:g} / 90 * clamp([ACCELEROMETER_ANGLE_Y], -90, 90)'}),
-                    E('Rectangle', {'x': 0, 'y': 0, 'width': size, 'height': size}, E('Fill', {'color': stops[0]}, light))),
-                  E('PartImage', {'x': m, 'y': m, 'width': S, 'height': S, 'renderMode': 'MASK'}, E('Image', {'resource': self.svg(body, (0, 0, S, S))})), key=(n.ord, 0))]
+        """Weave pattern. A native widget of Google's colours and enlarges each dash by its distance to a focus that
+        follows the wrist. Here the pattern is drawn in several colours and sizes, each one visible in a ring around the
+        focus, and two neighbouring rings fade into each other."""
+        S, widget = self.size, next(k for k in n.walk() if k.tag == 'DistanceColorAndScale')
+        reach, grow = (float(widget.attrs[f'DistanceColorAndScale.{k}']) for k in ('influence-diameter', 'scale-factor'))
+        root = n
+        while root.parent: root = root.parent
+        tilt = next(k.attrs for k in root.walk() if k.id == 'imuDataHandler')
+        offset, sense = (float(tilt[f'IMUDataHandler.tilt_{k}_degrees']) for k in ('offset', 'sensitivity'))
+        def pattern(scale):
+            body = ''
+            for g in n.walk():
+                if 'g-tubes' in g.classes:
+                    at = re.sub(r'scale\(.*?\)', f'scale({scale:.3f})', re.sub(r'translate\(([\d.]+), ([\d.]+)\)', r'translate(\1 \2)', g.attrs['transform']))
+                    body += f'<g transform={quoteattr(at)}>' + ''.join('<rect fill="#fff" ' + ' '.join(f'{k}={quoteattr(r.attrs[k])}' for k in ('opacity', 'width', 'height', 'x', 'y', 'rx', 'ry')) + '/>' for r in g.kids) + '</g>'
+            return E('Image', {'resource': self.svg(body, (0, 0, S, S))})
+        # A palette cannot be used as a gradient, and the watch spaces the colours of a gradient evenly: each ring has its
+        # own colour, and the fading between rings makes the gradient. Both laws (third colour reached at 545 pixels, and
+        # size) were measured on Google's preview of this face.
+        # The watch clips each layer to its group, which therefore needs a margin for the movement: half a screen.
+        size, m, last, step = 2 * S, S // 2, 6, 545 / 6
+        frame, rings = {'x': 0, 'y': 0, 'width': size, 'height': size}, []
+        for i in range(last + 1):
+            scale = 1 + grow * max(0, 1 - i * step / reach) ** 1.65
+            at, part = divmod(i * 100 // 3, 100) if i < last else (1, 100)
+            cols = [f'{c[at]}~{c[at + 1]}~{part}' for c in (self.tubes[v][0] for v in self.variants)]
+            shades = ['#00FFFFFF'] * i + ['#FFFFFFFF'] + ['#00FFFFFF'] * (i < last); n_ = len(shades) - 1
+            rings.append(E('Group', {'name': 'ring', **frame, 'blendMode': 'PLUS'},
+                           E('PartImage', {'x': m, 'y': m, 'width': S, 'height': S, 'tintColor': '|'.join(cols)}, pattern(scale), key=(0, 0)),
+                           E('PartDraw', {**frame, 'renderMode': 'MASK'}, E('Gyro', self.sway(m, offset, sense)), E('Rectangle', frame, E('Fill', {'color': '#FFFFFFFF'},
+                             E('RadialGradient', {'centerX': S, 'centerY': S, 'radius': step * n_, 'colors': ' '.join(shades), 'positions': ' '.join(f'{k / n_:.4g}' for k in range(n_ + 1))})))), key=(i, 0)))
+        return [E('Group', {'name': 'g', 'x': -m, 'y': -m, 'width': size, 'height': size}, *rings, key=(n.ord, 0))]
+
+    @staticmethod
+    def sway(m, offset, sense):
+        """Movement of the Weave focus: centred when the watch is tilted by the offset, at the edge one "sensitivity"
+        further. The engine gives 9 times the acceleration of each axis, not an angle."""
+        g = 9 * 9.81
+        full, rest = g * math.sin(math.radians(sense)), g * math.sin(math.radians(-offset))
+        return {'x': f'{m / full:.4g} * clamp([ACCELEROMETER_ANGLE_X], {-full:.4g}, {full:.4g})',
+                'y': f'{m / full:.4g} * clamp([ACCELEROMETER_ANGLE_Y] - {rest:.4g}, {-full:.4g}, {full:.4g})'}
+
+    def cover(self, es):
+        """Reveal: the resting screen, opaque, over the complications. A tap fades it out, the next one brings it back.
+        The watch sends a tap to a single element, so one animated mask drives everything."""
+        S, n = self.size, 8
+        veil = [self.svg(f'<rect width="8" height="8" fill="#fff" fill-opacity="{i / n}"/>', (0, 0, 8, 8)) for i in range(n + 1)]
+        # The first tap plays the second sequence; until then the watch shows the thumbnail.
+        play = [E('SequenceImages', {'frameRate': 30, 'loopCount': 1}, *(E('Image', {'resource': v}) for v in way)) for way in (veil, veil[::-1])]
+        full = {'x': 0, 'y': 0, 'width': S, 'height': S}
+        return [group((S, S), E('PartDraw', full, E('Rectangle', full, E('Fill', {'color': '#FF000000'})), key=(-1, 0)), *es,
+                      E('PartAnimatedImage', {**full, 'renderMode': 'MASK'}, E('Thumbnail', {'resource': veil[-1]}),
+                        E('AnimationController', {'play': 'TAP', 'beforePlaying': 'THUMBNAIL', 'afterPlaying': 'DO_NOTHING'}),
+                        E('AnimatedImages', {'change': 'TAP'}, *play), key=(10 ** 6, 0)), key=(10 ** 6, 0))]
 
     def font(self, family, tight=0):
         name = slug(family + (f'_t{tight}' if tight else '')).lower()
@@ -158,9 +218,9 @@ class Port:
             if n.id == node and (above is None or up): return self.string(res)
 
     # ---- combinations -----------------------------------------------------
-    def view(self, combo, h24, variant):
+    def view(self, combo, h24, variant, rest=False):
         env = {'theme': 1, 'time_format_24_hours': int(h24) if 'time_format_24_hours' in self.css else 1, 'colorway_mapping_id': variant, **dict(combo)}
-        key = tuple(sorted(env.items()))
+        key = rest, tuple(sorted(env.items()))
         if key not in self.views:
             v = self.views[key] = View(self.assets, self.face, env)
             if self.tubes:  # colours that the Java code applies afterwards to the hands and halos
@@ -169,6 +229,11 @@ class Port:
                     name = (n.id or '').replace('hour-hand-inner', 'hand-inner').replace('minute-hand-inner', 'hand-inner').replace('hand-inner-aod', 'hand-inner')
                     name = re.sub(r'^auxiliary-image-(\d)(-aod)?$', r'\1', name) if n.tag == 'image' else name
                     if name in paint: n.attrs['fill'] = n.style['fill'] = paint[name]
+            if rest:  # Reveal: large time, complications put away
+                for n in v.root.walk():
+                    for a in n.kids:
+                        if a.tag == 'animate' and a.style.get('begin') == HIDE and 'to' in a.style:
+                            name = a.attrs['attributeName']; n.style[name] = a.style['to']; n.own = {*n.own, name}
         return self.views[key]
 
     def merged(self, draw, canvas, h24s=(True, False)):
@@ -198,7 +263,7 @@ class Port:
     def paint(self, v):
         c, _, alpha = v.partition('@')
         if v.startswith('['): return v
-        if '|' in v or re.fullmatch('color-[a-f]', c) and c not in self.constant: return f'[CONFIGURATION.themeColor.{self.token.setdefault(v, len(self.token))}]'
+        if '|' in v or '~' in v or re.fullmatch('color-[a-f]', c) and c not in self.constant: return f'[CONFIGURATION.themeColor.{self.token.setdefault(v, len(self.token))}]'
         c = self.constant.get(c, c)
         if re.fullmatch(r'#([0-9a-fA-F]{2}){3,4}', c): return argb(c, int(alpha or 255))
         raise ValueError(f'unsupported colour: {v}')
@@ -209,7 +274,11 @@ class Port:
         for token in self.token or {'color-a': 0}:
             names = token.split('|'); c = names[self.variants.index(variant)] if len(names) > 1 else token
             c, _, alpha = c.partition('@')
-            c = argb(cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c), int(alpha or 255))
+            def value(c): return argb(cols[min(ord(c[-1]) - 97, len(cols) - 1)] if re.fullmatch('color-[a-f]', c) else CONSTANT.get(c, c), int(alpha or 255))
+            if '~' in c:  # "a~b~30": 30 % of the way from a to b
+                a, b, part = c.split('~'); a, b = value(a), value(b)
+                c = '#' + ''.join(f'{round(int(a[i:i + 2], 16) * (1 - int(part) / 100) + int(b[i:i + 2], 16) * int(part) / 100):02X}' for i in (1, 3, 5, 7))
+            else: c = value(c)
             # The watch updates a colour duplicated in the palette only once: make them differ by one unit.
             while c in out:
                 blue = int(c[-2:], 16); c = c[:-2] + f'{(blue + (1 if blue < 255 else -1 - len(out))) & 255:02X}'
@@ -218,7 +287,7 @@ class Port:
 
     # ---- complications ----------------------------------------------------
     def groups(self):
-        """WFF limits a face to 8 slots: spread the layouts over as many faces as needed, merging the slots of
+        """A face has at most 9 slots: spread the layouts over as many faces as needed, merging the slots of
         two different layouts when they overlap."""
         if LAYOUT not in self.axes: return [(None, {k: [k] for k in self.slots})]
         def kind(i): return 'SMALL_IMAGE' in self.apk.deref(self.slots[i][1]['supportedTypes'])[1], self.bounds(i)[2] >= 200
@@ -246,8 +315,8 @@ class Port:
         l, t, r, d = (float(b[k]) for k in ('left', 'top', 'right', 'bottom'))
         return l, t, r - l, d - t
 
-    def slot(self, sid, members, found):
-        """One WFF slot, for one or more Google complications that are never shown together."""
+    def slot(self, sid, members, found, halo=False):
+        """One WFF slot, for one or more Google complications that are never shown together; or only the shadow behind it."""
         def pick(combo, h24=True, v=None, amb=False):
             here = found[combo, h24, v or self.variants[0], amb]
             return next(((i, *here[i]) for i in members if i in here), None)
@@ -256,10 +325,15 @@ class Port:
         n, c = seen[0][1:]; kind = n.attrs['#widget']; S = self.size
         rects = [Renderer.place(p[1].style, p[2]) for p in seen]
         orbit = any(p[2].dyn for p in seen)
+        if halo:
+            shadow = lambda p: Complication.child(p[1], 'background-image') if kind == 'ComplicationBulb' and not orbit else None
+            if not shadow(seen[0]) or 'href' not in shadow(seen[0]).style: return None
+            rects = [Renderer.place(shadow(p).style, replace(p[2], x=x, y=y, w=w, h=h)) for p, (x, y, w, h) in zip(seen, rects)]
         if kind == 'ComplicationArc' or orbit: x = y = 0; w = h = S
         else:
             if kind == 'ComplicationLinear': rects += [self.bounds(i) for i in members]
             m = 5 if kind == 'ComplicationBulb' else 0  # ring strokes extend slightly beyond the frame
+            if kind == 'ComplicationLinear' and 'left' not in Complication.child(n, 'linear-content').style.get('anchor', ''): rects = [(x + w / 2 - max(w, 200) / 2, y, max(w, 200), h) for x, y, w, h in rects]
             x, y = math.floor(min(r[0] for r in rects)) - m, math.floor(min(r[1] for r in rects)) - m
             w, h = math.ceil(max(r[0] + r[2] for r in rects)) + m - x, math.ceil(max(r[1] + r[3] for r in rects)) + m - y
         lead = next((i for i in members if i in self.default_slots), members[0]); a = self.slots[lead][1]
@@ -272,8 +346,8 @@ class Port:
         canvas, faces = (w, h), []
         for t in types:
             def draw(combo, h24, v, amb):
-                if not (p := pick(combo, h24, v, amb)): return None
-                r = Complication(self, canvas); c = p[2]
+                if not (p := pick(combo, h24, v, amb)): return [] if halo or amb and pick(combo, h24, v) else None
+                r = Complication(self, canvas); r.halo = halo; c = p[2]
                 shift = lambda s: (s[0], s[1] - x, s[2] - y, s[3]) if s[0] == 'rot' else s
                 return r.faces(p[1], replace(c, m=(c.m[0], c.m[1] - x, c.m[2] - y), dyn=tuple(map(shift, c.dyn))), kind, t, self.view(combo, h24, v))
             body = self.finish(self.merged(draw, canvas, (True,)), canvas)
@@ -286,12 +360,33 @@ class Port:
         elif orbit:  # it turns with the hand: its shape is the ring it travels along
             turn = next(s for s in seen[0][2].dyn if s[0] == 'rot'); rx, ry, rw, rh = rects[0]
             r, half = math.hypot(rx + rw / 2 - turn[1], ry + rh / 2 - turn[2]), max(rw, rh) / 2 + 4
+            self.orbits[sid] = (turn, apply(seen[0][2].m, rx + rw / 2, ry + rh / 2), (rw, rh))
             shape = E('BoundingArc', {'centerX': turn[1], 'centerY': turn[2], 'width': 2 * (r + half), 'height': 2 * (r + half), 'startAngle': 0, 'endAngle': 359.5, 'isRoundEdge': 'TRUE', 'thickness': 2 * half})
         else: shape = E('BoundingBox', {'x': 0, 'y': 0, 'width': w, 'height': h})
         return E('ComplicationSlot', {'slotId': sid, 'x': x, 'y': y, 'width': w, 'height': h, 'supportedTypes': ' '.join(types + ['EMPTY']),
                                       'displayName': self.string(self.apk.deref(a['name'])[0]),
                                       'isCustomizable': 'FALSE' if a.get('fixedComplicationDataSource') == 'true' else 'TRUE'},
                  E('DefaultProviderPolicy', policy), shape, *faces, E('Complication', {'type': 'EMPTY'}), key=(n.ord, 0))
+
+    @staticmethod
+    def tap(slot, box=None):
+        """Empty copy of a slot, moved to the given box, which only gets the taps."""
+        clear = E('PartDraw', {'x': 0, 'y': 0, 'width': 1, 'height': 1, 'alpha': 0}, E('Rectangle', {'x': 0, 'y': 0, 'width': 1, 'height': 1}, E('Fill', {'color': '#00000000'})))
+        kids = [k.but(kids=[clear]) if k.tag == 'Complication' and k.kids else k for k in slot.kids]
+        if not box: return slot.but(kids=kids)
+        x, y, w, h = map(round, box)
+        kids = [E('BoundingOval', {'x': 0, 'y': 0, 'width': w, 'height': h}) if k.tag.startswith('Bounding') else k for k in kids]
+        return slot.but({**slot.attrs, 'x': x, 'y': y, 'width': w, 'height': h}, kids)
+
+    def sectors(self, made, step=3):
+        """Taps of the slots that turn with the minute hand: the shape of a slot cannot move, so use one copy every few minutes."""
+        def at(sid, minute):
+            (_, px, py, _), (x, y), (w, h) = self.orbits[sid]
+            dx, dy = apply((6 * minute, 0, 0), x - px, y - py)
+            return self.tap(made[sid], (px + dx - w / 2, py + dy - h / 2, w, h))
+        ends = range(step, 61, step)
+        return E('Condition', None, E('Expressions', None, *(E('Expression', {'name': f'm{m}'}, f'[MINUTE] < {m}') for m in ends)),
+                 *(E('Compare', {'expression': f'm{m}'}, *(at(sid, m - step / 2) for sid in self.orbits if sid in made)) for m in ends))
 
     # ---- documents --------------------------------------------------------
     def watchface(self, layouts, slots):
@@ -305,22 +400,30 @@ class Port:
         root = self.view(tuple((k, v[2][0][1]) for k, v in self.axes.items()), True, self.variants[0]).root
         scaler = next((n for n in root.walk() if n.id == 'unified-view-scaler'), root)
         S = self.size = int(float(scaler.style.get('width', 480))) if '%' not in scaler.style.get('width', '480') else 480
-        found = {}
+        found, hides = {}, HIDE in self.css
 
         def draw(combo, h24, v, amb):
-            r = Renderer(self, (S, S)); es = r.node(self.view(combo, h24, v).root, Ctx(0, 0, S, S, amb))
-            found[combo, h24, v, amb] = r.found
-            return es
+            r = Renderer(self, (S, S)); es = r.node(self.view(combo, h24, v, hides and amb).root, Ctx(0, 0, S, S, amb))
+            found[combo, h24, v, amb] = {} if hides and amb else r.found
+            return es + self.cover(Renderer(self, (S, S)).node(self.view(combo, h24, v, True).root, Ctx(0, 0, S, S))) if hides and not amb else es
         self.token = {}
         scene = self.merged(draw, (S, S))
         scene = self.finish(scene, (S, S), sorted({n.ord for here in found.values() for n, _ in here.values()}))
         order = {id(e): (e.key or (0, 0)) for e in scene}
+        self.orbits = {}
         made = {sid: self.slot(sid, m, found) for sid, m in slots.items()}
         made = {k: v for k, v in made.items() if v}
         # Slots go directly into the scene; each one comes after the elements that precede it in the view.
         for e in sorted(made.values(), key=lambda e: e.key):
             at = next((i for i, x in enumerate(scene) if x.tag != 'ComplicationSlot' and order.get(id(x), (0, 0)) > e.key), len(scene))
             scene.insert(at, e)
+            # The watch clips a slot to its shape, which also gets the taps: draw the shadow, which is wider, in another one.
+            if halo := self.slot(e.attrs['slotId'], slots[e.attrs['slotId']], found, True):
+                scene.insert(at, E('Group', {'name': HALO, 'x': 0, 'y': 0, 'width': S, 'height': S}, halo))
+        # A slot nested in a group is not counted as one more slot, but a tap on it still opens its complication.
+        # So put empty copies of the slots on top where the slots themselves do not get the right taps.
+        taps = [self.tap(e) for e in made.values()] if hides else [self.sectors(made)] if self.orbits else []
+        if taps: scene.append(E('Group', {'name': TAPS, 'x': 0, 'y': 0, 'width': S, 'height': S}, *taps))
         conf = []
         if self.options:
             if not self.color_title: self.strings['color_style_name'] = {'': 'Color', 'fr': 'Couleur'}
@@ -332,12 +435,9 @@ class Port:
             elif len(opts) > 1 or name == LAYOUT and opts[0][3]:
                 conf.append(E('ListConfiguration', {'id': slug(name), 'displayName': self.string(title), 'defaultValue': default}, *(
                     E('ListOption', {'id': o[0], 'displayName': self.string(o[2]), 'complicationSlotIds': ' '.join(str(k) for k in made if set(slots[k]) & set(o[3])) or None}) for o in opts)))
-        for e in scene:
-            for k in e.walk():
-                if k.attrs.get('positions') == '@stops':
-                    # The watch ignores "positions" and spaces colours evenly: the 3rd one must fall off screen.
-                    n = len(self.token) - 1; k.attrs |= {'positions': ' '.join(f'{i / n:.4g}' for i in range(n + 1)), 'radius': S * .55 * n}
-                k._xml = None
+        for name, (title, kind) in PHOTOS.items():
+            if f'CONFIGURATION.{name}]' in ''.join(map(str, scene)):
+                self.strings[name] = title; conf.append(E('PhotosConfiguration', {'id': name, 'displayName': name, 'configType': kind}))
         out = E('WatchFace', {'width': S, 'height': S, 'clipShape': 'CIRCLE'},
                 E('Metadata', {'key': 'CLOCK_TYPE', 'value': 'ANALOG' if any(k in ' '.join(map(str, scene)) for k in ('AnalogClock', 'HOUR_0_11_MINUTE')) else 'DIGITAL'}),
                 E('Metadata', {'key': 'PREVIEW_TIME', 'value': '10:09:36'}), E('UserConfigurations', None, *conf) if conf else '',
@@ -355,7 +455,7 @@ class Port:
             E('MultipleInstancesAllowed', {'value': 'true'}), E('Editable', {'value': 'true'}))))
         own = HERE / f'screenshots/{out.name}.png'  # Google has no preview for a split face: use its screenshot instead
         (res / 'drawable-nodpi/preview.png').write_bytes(own.read_bytes() if out.name != self.face and own.exists() else self.apk.zip.read(self.apk.file(f'drawable/preview_{self.face}')))
-        used = set(re.findall(r'resource="(\w+)"', xml))
+        used = set(re.findall(r'[rR]esource="(\w+)"', xml))
         for name, src in self.images.items():
             if name not in used: continue
             dst = res / f'drawable-nodpi/{name}.png'
@@ -384,7 +484,7 @@ class Port:
   </application></manifest>''')
 
     def labels(self, groups):
-        """Name of each face; if there are several, followed by the word its layouts share ("Analog", "Digital")."""
+        """Name of each face; if there are several, followed by the word its layouts share ("Default", "Linear")."""
         base = self.apk.strings('string/' + self.apk.label(f'xml/watch_face_{self.face}'))
         if len(groups) == 1: return [('', base)]
         out = []
